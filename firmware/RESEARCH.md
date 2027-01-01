@@ -16,7 +16,8 @@
 ## 实现取舍
 
 - 固件和小程序可以独立构建。HM42 的日历、相册与回执机制继续保留在 4.2 英寸设备中。2.13 英寸选用大字时钟，日期、农历、节气和节日同屏显示。
-- 与 HM42 的构建方式一样，使用 DA14585、SDK 6.0.22.1401 和 GNU Arm。显示驱动按 [IL3897](https://cursedhardware.github.io/epd-driver-ic/IL3897.pdf) 和 [SSD1675B](https://cursedhardware.github.io/epd-driver-ic/SSD1675B.pdf) 的命令表和第 8 节设置扫描范围。屏幕使用自身预置波形。亮度、方向、温度读取和局部刷新仍待实物验证。
+- 与 HM42 的构建方式一样，使用 DA14585、SDK 6.0.22.1401 和 GNU Arm。显示驱动按 [IL3897](https://cursedhardware.github.io/epd-driver-ic/IL3897.pdf) 和 [SSD1675B](https://cursedhardware.github.io/epd-driver-ic/SSD1675B.pdf) 的命令表和第 6.5–6.7 节设计。全刷使用屏幕预置波形。差分刷新保持完整扫描周期，在 `0x26` 和 `0x24` 分别写入旧帧和新帧。两帧同色时不驱动，异色时按转换方向施加相反极性，单相持续 10 帧。只临时改写 `0x32` 的波形表，驱动电压与行时序仍由屏幕提供。实际温度适应性、残影和对比度需实测。
+- [不同 A41 批次的实测记录](https://github.com/seriaTvT/DA14585-ESL-213#the-waveform-and-the-luts-shape)提到 7 组与 10 组两种布局，不能由触点数推断。[HMCLOCK 的读回实验](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/src/epd/epd.c#L272-L298)使用 `0x33`，两份手册未将其列为通用型号识别命令。本项目在首次尝试局刷时使用两组不同的标记、分别上拉和下拉读回，再从 OTP 重新加载出厂设置。只有长度和内容均通过校验时才启用对应的差分波形。
 - 这里的闰月和节气按[香港天文台公农历对照表](https://www.hko.gov.hk/tc/gts/time/conversion.htm)的民用日期处理。程序根据收到的年月日计算星期和农历，不依赖每日联网。
 - 原版 HMCLOCK 的上述版本未见整仓许可声明。此仓库只提供自己编写的实现、生成工具、日历数据、带独立授权的点阵字形和测试。没有打包原项目源码、固件、原始字库或厂商 SDK。
 

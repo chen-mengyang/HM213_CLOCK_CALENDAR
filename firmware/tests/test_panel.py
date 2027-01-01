@@ -1,7 +1,7 @@
 """Exercise the linked ARM driver, including SPI edges, without a board.
 
-Requires pyelftools and unicorn. Build first, then run this script without
-arguments for every out/*/hm213.elf, or pass one or more ELF paths.
+Requires pyelftools and unicorn. Without arguments use the local six-pad
+label build, as in test_clock.py. Pass ELF paths for other configurations.
 """
 from pathlib import Path
 import sys
@@ -18,14 +18,19 @@ class Board:
     base, done = 0x07FC0000, 0x07FDF000
     cs, power = 0x21, 0x23
 
-    def __init__(self, path):
+    def __init__(self, path, width=70, dummy=False, tail=0, fault=None):
         flags = path.with_name("flags.rsp").read_text()
         if "HM213_PADS=6" in flags:
             self.busy, self.rst, self.dc, self.clk, self.din = 0x20, 7, 5, 0, 6
         else:
             assert "HM213_PADS=5" in flags
             self.busy, self.rst, self.dc, self.clk, self.din = 0x11, 0x10, 7, 1, 0x20
-        self.full_only = "HM213_BAND_ROWS=212" in flags
+        self.full_only = "HM213_FULL_ONLY=1" in flags
+        self.width, self.dummy, self.tail, self.fault = width, dummy, tail, fault
+        self.previous = None
+        self.reading = False
+        self.probes = []
+        self.probe_pulls = []
         self.uc = uc = Uc(UC_ARCH_ARM, UC_MODE_MCLASS | UC_MODE_THUMB)
         uc.mem_map(self.base, 0x20000)
         uc.mem_map(0x50003000, 4096)
@@ -46,7 +51,7 @@ class Board:
         self.mode = "normal"
         self.ticks = self.release = 0
         # The DA14585 linker resolves memcmp to its on-chip ROM.
-        if self.sym["memcmp"] < self.base:
+        if self.sym.get("memcmp", self.base) < self.base:
             address = self.sym["memcmp"] & ~1
             uc.mem_map(address & ~4095, 4096)
             uc.hook_add(UC_HOOK_CODE, self.sdk, "memcmp", address, address)
@@ -57,6 +62,37 @@ class Board:
         uc.hook_add(UC_HOOK_MEM_WRITE, self.spi, None, 0x50003000, 0x5000305f)
         self.call("panel_pads")
         assert not self.pins[self.power] and not self.pins[self.rst]
+
+    def begin_read(self, pull):
+        """The controller, not the host, must be driving the shared data pin."""
+        assert not self.reading
+        self.reading = True
+        self.bit = 0
+        floating = 0xff if pull == 0x100 else 0
+        if self.cs_bytes == [0x1b]:
+            self.reply = (self.temp.to_bytes(2, "big") if self.temp is not None
+                          else bytes([floating]) * 2)
+            return
+        assert self.cs_bytes == [0x33] and self.words[-1][0] == 0x32
+        marker = bytes(self.words[-1][1])
+        assert len(marker) == 100 and marker[:50] == bytes(50)
+        self.probes.append(marker)
+        self.probe_pulls.append(pull)
+        # Respond to the actual bytes shifted in by the firmware. A wrong
+        # width on the second pass must invalidate an otherwise good probe.
+        width = self.width
+        if self.fault == "inconsistent" and len(self.probes) == 2:
+            width = 100 if width == 70 else 70
+        response = bytearray([0xff] if self.dummy else [])
+        response.extend(marker[:width])
+        response.extend([self.tail] * (101 - len(response)))
+        if self.fault == "floating":
+            response[:] = bytes([floating]) * 101
+        elif self.fault == "corrupt":
+            response[32] ^= 0x40
+        elif self.fault == "mixed_tail":
+            response[89] ^= 0xff
+        self.reply = response
 
     def sdk(self, uc, pc, size, name):
         a, b = uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)
@@ -76,20 +112,21 @@ class Board:
                 if pin == self.busy:
                     out = self.ticks < self.release
                 else:
-                    assert pin == self.din and self.cs_bytes == [0x1b]
-                    value = self.temp
-                    if value is None:
-                        value = 0xffff if self.pull == 0x100 else 0
-                    out = (value >> self.bit) & 1
-                    self.bit -= 1
+                    assert pin == self.din and self.reading
+                    assert not self.pins[self.cs] and self.pins[self.dc]
+                    out = (self.reply[self.bit // 8] >> (7 - self.bit % 8)) & 1
+                    self.bit += 1
             elif name == "GPIO_ConfigurePin":
                 mode = uc.reg_read(UC_ARM_REG_R2)
                 if pin == self.busy:
                     assert mode == 0x200
                 elif pin == self.din and mode != 0x300:
-                    self.pull, self.bit = mode, 15
+                    self.begin_read(mode)
                 else:
                     assert mode == 0x300
+                    if pin == self.din and self.reading:
+                        assert self.bit == len(self.reply) * 8
+                        self.reading = False
                     self.pins[pin] = uc.mem_read(uc.reg_read(UC_ARM_REG_SP), 1)[0]
             else:
                 level = name == "GPIO_SetActive"
@@ -119,6 +156,9 @@ class Board:
         offset = addr - 0x50003000
         pin = ((offset // 32) << 4) + mask.bit_length() - 1
         assert pin in (self.clk, self.din) and offset % 32 in (2, 4)
+        if self.reading:
+            assert pin == self.clk
+            return
         self.pins[pin] = offset % 32 == 2
         if pin == self.clk and self.pins[pin]:
             self.byte = (self.byte << 1) | self.pins[self.din]
@@ -140,8 +180,11 @@ class Board:
         x = uc.reg_read(UC_ARM_REG_R0)
         return x if x < 2**31 else x - 2**32
 
-    def draw(self, image, full=False, expected=True):
+    def draw(self, image, *, full=False, differential=False, probe=False,
+             unchanged=False, failed=False):
         self.words.clear()
+        self.probes.clear()
+        self.probe_pulls.clear()
         self.uc.mem_write(self.sym["frame"], bytes(image))
         assert self.call("panel_draw", self.sym["frame"], full)
         if self.timer:
@@ -156,64 +199,129 @@ class Board:
             self.call("panel_pads")  # simulate peripheral restoration
             self.call(fn)
         assert not self.call("panel_busy") and not self.pins[self.power]
-        assert self.call("panel_ok") == expected
-        if self.words and expected:
-            commands = dict(self.words)
-            assert not ({0x30, 0x32, 0x36, 0x39, 0x26} & commands.keys())
-            assert commands[0x24] == image
-            assert [b for op, b in self.words if op == 0x22] == [b'\xb1', b'\xc7']
+        assert self.call("panel_ok") == (not failed)
+        assert not self.reading
+        ops = [op for op, _ in self.words]
+        assert not {0x2a, 0x30, 0x36, 0x39}.intersection(ops)
+        if self.full_only:
+            assert not {0x26, 0x32, 0x33}.intersection(ops)
+        if unchanged:
+            assert not self.words and self.previous == image
+            return
+        if failed and not self.words:
+            return  # stuck before software reset
+
+        commands = dict(self.words)
+        assert commands[0x01] == bytes([211, 0, 0])
+        assert commands.get(0x0f, bytes(2)) == bytes(2)
+        assert commands[0x44] == bytes([0, 12])
+        assert commands[0x45] == bytes([0, 0, 211, 0])
+        assert ops.count(0x24) == 1 and commands[0x24] == image
+        assert [b for op, b in self.words if op == 0x22] == [b'\xb1', b'\xc7']
+        load, drive = [i for i, op in enumerate(ops) if op == 0x22]
+        assert ops[load+1] == ops[drive+1] == 0x20 and ops.count(0x20) == 2
+        assert load < ops.index(0x24) < drive
+
+        # Never drive the probe pattern, including after an inconclusive read.
+        before = [op for op in ops[:load] if op in (0x32, 0x33)]
+        assert before == [0x32, 0x33] * len(self.probes)
+        assert bool(self.probes) == probe
+        if probe:
+            assert 1 <= len(self.probes) <= 2
+            if differential or self.fault == "inconsistent":
+                assert len(set(self.probes)) == 2
+                assert set(self.probe_pulls) == {0x100, 0x200}
+        else:
+            assert 0x33 not in ops
+        assert 0x33 not in ops[load:]
+        for index, op in enumerate(ops):
+            if op in (0x24, 0x26):
+                assert self.words[index-2:index] == [(0x4e, b'\0'), (0x4f, b'\0\0')]
+        if differential:
+            assert not full and not self.full_only
+            assert commands[0x21] == b'\0' and commands[0x3c] == b'\x80'
+            assert ops.count(0x26) == 1 and commands[0x26] == self.previous
+            assert load < ops.index(0x26) < ops.index(0x24) < drive
+            assert ops[load:drive].count(0x32) == 1
+            # Both unchanged pixel states, VCOM and unused groups stay idle.
+            groups = self.width // 10
+            expected = bytearray(self.width)
+            expected[groups], expected[2*groups], expected[5*groups] = 0x80, 0x40, 10
+            assert commands[0x32] == expected
+        else:
+            assert commands[0x21] == b'\x40' and commands[0x3c] == b'\x01'
+            assert 0x26 not in ops and 0x32 not in ops[load:]
+        if not failed:
             assert self.words[-1] == (0x10, b'\x01')
-            first, count = commands[0x0f][0], commands[1][0] + 1
-            assert 16 <= count <= 212 and first + count <= 212
-            return first, count
+            self.previous = bytes(image)
 
 
-def check(path):
-    b = Board(path)
+def exercise(path, **options):
+    b = Board(path, **options)
     image = bytearray((i * 71) % 256 for i in range(2756))
-    entire = (0, 212)
     assert b.call("panel_temperature") == -128 and not b.call("panel_draw")
-    assert b.draw(image) == entire
+    b.draw(image)
     assert b.call("panel_temperature") == 23
-    assert b.draw(image) is None and not b.words
-    b.temp = 0xfc80
+    b.draw(image, unchanged=True)
+    diff = not b.full_only and b.fault is None
     image[-1] ^= 1
-    first, count = b.draw(image)
-    assert first + count == 212 and (count == 212) == b.full_only
-    assert b.call("panel_temperature") == -4
-    b.temp = None
+    b.draw(image, differential=diff, probe=not b.full_only)
+    if b.fault:
+        image[81] ^= 2
+        b.draw(image)  # failed probe is cached until reboot
+        return
+    b.temp = 0xfc80
     image[0] ^= 128
-    assert b.draw(image)[0] == 0 and b.call("panel_temperature") == -128
-    assert b.draw(image, full=True) == entire
-    if not b.full_only:
-        for i in range(8):
-            row = 40 + 15 * i
-            image[row * 13] ^= 0x80
-            start, count = b.draw(image)
-            assert start <= row < start + count and count < 212
+    b.draw(image, differential=diff)
+    assert b.call("panel_temperature") == -4
+    if options:
+        return
+    b.temp = None
+    b.draw(image, full=True)
+    assert b.call("panel_temperature") == -128
+    b.temp = 0x1700
+    if diff:
+        # The app requests a full paint on the half-hour. The driver must
+        # never force an earlier full refresh on an arbitrary frame count.
+        for minute in range(1, 30):
+            image[(4 + minute) * 13 + 4] ^= 0x80
+            b.draw(image, differential=True)
         image[41] ^= 4
-        assert b.draw(image) == entire
+        b.draw(image, full=True)
     b.release = b.ticks + 200  # stuck during reset
-    b.draw(image, full=True, expected=False)
+    b.draw(image, full=True, failed=True)
     assert not b.words
     b.release = 0
-    assert b.draw(image) == entire
+    b.draw(image)
     for failure in ("missing", "stuck"):
         image[700] ^= 1
         b.mode = failure
-        b.draw(image, expected=False)
+        b.draw(image, differential=diff, failed=True)
         b.release, b.mode = 0, "normal"
-        assert b.draw(image) == entire
+        b.draw(image)
     b.refuse_timer = True
     assert not b.call("panel_draw", b.sym["frame"], True)
     assert not b.call("panel_busy") and not b.pins[b.power]
+
+
+def check(path):
+    exercise(path)
+    if "HM213_FULL_ONLY=1" not in path.with_name("flags.rsp").read_text():
+        exercise(path, width=70, dummy=True, tail=0xff)
+        exercise(path, width=100)
+        exercise(path, width=100, dummy=True)
+        for fault in ("inconsistent", "floating", "corrupt", "mixed_tail"):
+            exercise(path, fault=fault)
     print(path.parent.name, "panel simulation passed")
 
 
 if __name__ == "__main__":
-    builds = [Path(arg) for arg in sys.argv[1:]] or sorted(
-        (Path(__file__).resolve().parents[1] / "out").glob("*/hm213.elf"))
+    builds = [Path(arg) for arg in sys.argv[1:]]
     if not builds:
-        raise SystemExit("Run build.py before the panel tests")
+        root = Path(__file__).resolve().parents[1]
+        path = root / ".device-id"
+        if not path.exists():
+            raise SystemExit("Run build.py first or pass an ELF path for an explicit device ID")
+        builds = [root / f"out/p6-{path.read_text('ascii').strip().upper()}/hm213.elf"]
     for elf in builds:
         check(elf)

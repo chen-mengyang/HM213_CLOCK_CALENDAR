@@ -2,6 +2,7 @@
 import argparse
 import os
 import re
+import secrets
 import shutil
 import struct
 import subprocess
@@ -118,21 +119,41 @@ def startup(sdk, out):
         yield path
 
 
+def device_id(value, path=HERE / ".device-id"):
+    """One stable local default per checkout. Explicit IDs never replace it."""
+    if value is None:
+        if not path.exists():
+            with path.open("x", encoding="ascii") as f:
+                f.write(secrets.token_hex(3).upper() + "\n")
+        value = path.read_text(encoding="ascii").strip()
+    if not re.fullmatch("[0-9a-fA-F]{6}", value):
+        raise ValueError("--id or .device-id must contain exactly six hexadecimal digits")
+    return value.upper()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, default=os.getenv("DA145XX_ROOT", DEFAULT_SDK))
-    parser.add_argument("--id", default="213A41", help="unique 6 hexadecimal digits per clock")
+    parser.add_argument("--id", help="six hex digits per clock (default: generated once in .device-id)")
+    parser.add_argument("--print-id", action="store_true", help="print the clock ID and exit")
     parser.add_argument("--pads", type=int, choices=[5,6], default=6)
-    parser.add_argument("--full-only", action="store_true", help="disable experimental scan bands")
+    parser.add_argument("--full-only", action="store_true", help="only use the panel's factory full refresh")
     parser.add_argument("--wechat-qr", type=Path, help="private square WeChat preview or release QR image")
     args = parser.parse_args()
     wechat_qr = args.wechat_qr.resolve(strict=True) if args.wechat_qr else None
     root = args.sdk.resolve()
     os.chdir(HERE)
-    suffix = args.id.upper()
-    if not re.fullmatch("[0-9A-F]{6}", suffix):
-        parser.error("--id requires exactly six hexadecimal digits")
-    name = "DLG-CLOCK-" + suffix
+    try:
+        suffix = device_id(args.id)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.print_id:
+        print(suffix)
+        return
+    name = "HM213-" + suffix
+    if (wechat_qr and wechat_qr.parent.parent.name == ".cache"
+            and wechat_qr.parent.name.upper() != name):
+        parser.error("The preview belongs to another device. Generate one with -Device " + name)
     sample = root / "projects/target_apps/ble_examples/ble_app_peripheral"
     sdk = root / "sdk"
     uv = sample / "Keil_5"
@@ -166,7 +187,7 @@ def main():
     sources.extend(sorted(Path("src").glob("*.c")))
     flags = [*CPU, f"-DHM213_PADS={args.pads}"] + ["-I"+p.as_posix() for p in includes]
     if args.full_only:
-        flags.append("-DHM213_BAND_ROWS=212")
+        flags.append("-DHM213_FULL_ONLY=1")
     rsp = out/"flags.rsp"
     rsp.write_text("\n".join(f'"{arg}"' for arg in flags),encoding="utf8")
 

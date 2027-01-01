@@ -18,11 +18,16 @@ stop = base + 0x1f000
 scratch = base + 0x1c000
 here = Path(__file__).resolve().parents[1]
 args = argparse.ArgumentParser()
-args.add_argument("--elf", type=Path, default=here/"out/p6-213A41/hm213.elf")
+args.add_argument("--elf", type=Path)
 args.add_argument("--wechat", type=Path, help="optional hm_epaper_wechat source root")
 args.add_argument("--wechat-qr", type=Path, help="original WeChat QR used to build this ELF")
 opts = args.parse_args()
 elf = opts.elf
+if elf is None:
+    path = here/".device-id"
+    if not path.exists():
+        args.error("Run build.py first or specify --elf for an explicit device ID")
+    elf = here / f"out/p6-{path.read_text('ascii').strip().upper()}/hm213.elf"
 uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
 uc.mem_map(base,0x20000)
 with elf.open("rb") as f:
@@ -95,7 +100,9 @@ def screen(name):
 
 
 assert snapshot()[:7]==bytes.fromhex("e9070001000000")
-device=re.search(rb"DLG-CLOCK-[0-9A-F]{6}",elf.with_suffix(".bin").read_bytes())[0]
+binary=elf.with_suffix(".bin").read_bytes()
+device=re.search(rb"HM213-[0-9A-F]{6}\x00",binary)[0][:-1]
+assert bytes.fromhex(device[-6:].decode())[::-1]+bytes.fromhex("1342DE") in binary
 uc.mem_write(scratch,device+b"\0")
 call("draw_start",scratch)
 screen("pair")
@@ -112,9 +119,9 @@ def test_service():
         actual=struct.unpack("<H",uc.mem_read(data if field==0 else key,2))[0]
         assert (actual,width,perm,maximum)==(uuid,2,flags,length)
 
-    # Substitute only the SDK message queue, 625 us register, ADC and timers.
+    # Substitute the SDK queue, 625 us register, ADC, timers and panel.
     # The actual connection, FF01 write, reschedule and publish paths run here.
-    sent, timers = {}, {}
+    sent, timers, frames = {}, {}, []
     uc.mem_map(0x40000000,4096)
     def sample(cpu, kind, address, n, value, context):
         cpu.mem_write(address,bytes(4))
@@ -125,6 +132,14 @@ def test_service():
         out=0
         if fn=="read_supply":
             out=3075
+        elif fn=="panel_temperature":
+            out=17 + len(frames) % 11
+        elif fn=="panel_ok":
+            out=1
+        elif fn=="panel_draw":
+            assert a==syms["frame"]
+            frames.append((bytes(cpu.mem_read(a,2756)), b))
+            out=1
         elif fn=="app_easy_timer":
             out=max(timers,default=0)+1
             timers[out]=(a,b)
@@ -143,7 +158,8 @@ def test_service():
         cpu.reg_write(UC_ARM_REG_PC,cpu.reg_read(UC_ARM_REG_LR))
 
     for fn in ("default_app_on_connection","read_supply","app_easy_timer","app_easy_timer_cancel",
-               "ke_msg_alloc","ke_msg_send","prf_get_task_from_id"):
+               "ke_msg_alloc","ke_msg_send","prf_get_task_from_id",
+               "panel_temperature","panel_ok","panel_draw","panel_busy"):
         loc=syms[fn]&~1
         uc.hook_add(UC_HOOK_CODE,sdk,fn,loc,loc)
     def write(v, handle=2, con=0):
@@ -163,6 +179,40 @@ def test_service():
     write(ref[:7]+bytes([59])+ref[8:])
     assert sorted(t[0] for t in timers.values())==[15,100]
     print("GATT service, connection, FF01 resynchronization and FF02 voltage passed")
+
+    # Exercise the same scheduling and display routines used on the board.
+    # Sensor values may drift, but they must not expand a minute update.
+    start=bytearray(ref)
+    start[5:8]=bytes([12,0,0])
+    write(start)
+    def paint():
+        ident, = [k for k,(_,callback) in timers.items() if callback==syms["redraw"]]
+        assert timers.pop(ident)[0]==15
+        call("redraw")
+        return frames[-1]
+    old,full=paint()
+    assert full
+    for m in range(1,61):
+        call("advance",m*60*1600)
+        new,full=paint()
+        assert snapshot()[4:6]==bytes([12+m//60,m%60])
+        assert full==(m in (30,60)), m
+        if not full:
+            changed=set()
+            for index,(a,b) in enumerate(zip(old,new)):
+                if a==b: continue
+                x=211-index//13
+                for bit in range(8):
+                    if (a^b) & (0x80>>bit):
+                        y=(index%13)*8+bit
+                        assert 21<=y<=82, (m,x,y)
+                        assert 119<=x<=160 or 166<=x<=207, (m,x,y)
+                        changed.add("ones" if x>=166 else "tens")
+            assert changed==({"ones","tens"} if m%10==0 else {"ones"}), m
+        old=new
+    call("advance",62*60*1600)
+    assert paint()[1], "a missed minute must resynchronize the display"
+    print("12:00-13:00: 54 one-digit, 4 two-digit updates, full at :30 and :00")
 
 
 test_service()

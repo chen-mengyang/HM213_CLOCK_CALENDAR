@@ -1,7 +1,7 @@
 #include "display.h"
 #include <string.h>
-#include "glyphs.inc"
 #include "label.inc"
+#include "glyphs.inc"
 
 uint8_t frame[FRAME_BYTES];
 
@@ -150,13 +150,22 @@ void draw_start(const char *name) {
     label(118,8,"微信扫一扫");
     label(118,31,"小程序校时");
     bar(110,54,96,1);
-    label(114,62,"DLG-CLOCK");
-    label(128,81,name+10);
+    label(126,61,"蓝牙名称");
+    for (int i=0; i<12 && name[i]; ++i) {
+        for (unsigned j=0; j<sizeof name_codes-1; ++j) {
+            if (name[i]==name_codes[j]) glyph(110+8*i,82,name_glyphs[j],8,13);
+        }
+    }
 #else
     const int left = 14, top = 10;
     label(102,20,"微信小程序");
     label(102,45,"扫标签校时");
-    label(28,85,name);
+    // HM213-xxxxxx takes 125 pixels plus eleven one-pixel gaps.
+    int name_x=(212-136)/2;
+    for (int i=0; i<12 && name[i]; ++i) {
+        const char ch[]={name[i],0};
+        name_x=label(name_x,85,ch)+1;
+    }
 #endif
     for (int y=0; y<QR_SIDE; ++y) for (int x=0; x<QR_SIDE; ++x)
         if (qr[y*((QR_SIDE+7)/8)+x/8] & (1u<<(x&7)))

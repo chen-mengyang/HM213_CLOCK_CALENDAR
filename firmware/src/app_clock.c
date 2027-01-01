@@ -19,6 +19,10 @@ static uint8_t connection;
 static timer_hnd tick, repaint;
 static bool full_pending;
 static uint16_t voltage;
+// BLE may sample the supply between ticks. Keep the on-screen sensor fields
+// unchanged during minute updates, even when a phone connects.
+static uint16_t displayed_mv;
+static int displayed_temp;
 
 // Report the local supply rail, not the voltage before a regulator.
 static uint16_t read_supply(void) {
@@ -56,8 +60,11 @@ static void redraw(void) {
         return;
     }
     bool full = full_pending || !panel_ok();
-    if (full || !voltage) voltage = read_supply();
-    if (clock_state.valid) draw_clock(&clock_state.date,voltage,panel_temperature());
+    if (full) {
+        displayed_mv = voltage = read_supply();
+        displayed_temp = panel_temperature();
+    }
+    if (clock_state.valid) draw_clock(&clock_state.date,displayed_mv,displayed_temp);
     else draw_start(USER_DEVICE_NAME);
     full_pending = !panel_draw(frame,full);
 }
@@ -68,8 +75,11 @@ static void request_redraw(bool full) {
 }
 
 static void advance(uint32_t now) {
+    uint32_t previous = clock_state.minutes;
     if (clock_update(&clock_state,now)) {
-        request_redraw(!clock_state.valid || !clock_state.date.minute);
+        unsigned minute = clock_state.date.minute;
+        request_redraw(!clock_state.valid || clock_state.minutes - previous != 1 ||
+                       minute == 0 || minute == 30);
     }
 }
 
