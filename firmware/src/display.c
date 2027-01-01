@@ -45,13 +45,17 @@ static int decimal(int x, int y, unsigned v, unsigned min_width) {
     do { s[--i] = '0' + v%10; v/=10; } while (i && (v || sizeof s-1-i < min_width));
     return label(x,y,s+i);
 }
-static void battery(unsigned mv) {
-    // Display rail voltage as bars, never a Li-ion state-of-charge percentage.
-    bar(182,3,24,2); bar(182,14,24,2);
-    bar(182,4,2,10); bar(204,4,2,10); bar(206,7,3,5);
-    if (!mv) { bar(189,9,10,1); return; }
-    int n = (mv>=2400) + (mv>=2600) + (mv>=2800) + (mv>=2950);
-    for (int i=0; i<n; i++) bar(186+5*i,6,3,7);
+static void supply_voltage(unsigned mv) {
+    // A hollow battery identifies the rail reading. No state-of-charge bars.
+    bar(158,0,48,2);
+    bar(158,17,48,2);
+    bar(157,1,2,17);
+    bar(205,1,2,17);
+    bar(207,6,3,7);
+    if (!mv || mv>3600) { label(169,1,"--V"); return; }
+    unsigned cv = (mv+5)/10;
+    int x=label(decimal(160,1,cv/100,1),1,".");
+    label(decimal(x,1,cv%100,2),1,"V");
 }
 static void header(const Calendar *d, unsigned mv) {
     static const char *const weeks[] = {"日","一","二","三","四","五","六"};
@@ -60,8 +64,8 @@ static void header(const Calendar *d, unsigned mv) {
     x=decimal(x,1,d->month,2);
     x=label(x,1,"-");
     decimal(x,1,d->day,2);
-    label(label(119,1,"星期"),1,weeks[d->weekday]);
-    battery(mv);
+    label(label(105,1,"星期"),1,weeks[d->weekday]);
+    supply_voltage(mv);
 }
 static void lunar(const Calendar *d) {
     static const char *const months[] = {
@@ -104,7 +108,7 @@ static const char *occasion(const Calendar *d) {
     }
     return NULL;
 }
-static void footer(const Calendar *d, unsigned mv, int temp) {
+static void footer(const Calendar *d, int temp) {
     lunar(d);
     // A leap-month label and a two-digit countdown leave just 42 pixels.
     int mid = d->leap ? 104 : 96;
@@ -114,12 +118,7 @@ static void footer(const Calendar *d, unsigned mv, int temp) {
                     + (short_unit ? 5 : 0);
         if (temp<0) { x=label(x,87,"-"); temp=-temp; }
         label(decimal(x,87,temp,1),87,short_unit ? "°" : "°C");
-    } else if (mv && mv<=3600) {
-        unsigned scale = d->leap ? 10 : 100;
-        unsigned value = (mv*scale+500)/1000;
-        int x=label(decimal(mid-(d->leap ? 17 : 22),87,value/scale,1),87,".");
-        label(decimal(x,87,value%scale,d->leap ? 1 : 2),87,"V");
-    } else label(94,87,"--");
+    } else label(mid-8,87,"--");
     const char *name=occasion(d);
     if (name) label(209-16*(strlen(name)/3),87,name);
     else {
@@ -140,10 +139,31 @@ void draw_clock(const Calendar *d, unsigned mv, int temp) {
     for (int y=-5; y<=5; y++) for (int x=-5; x<=5; x++) {
         if (x*x+y*y <= 27) { ink(106+x,37+y); ink(106+x,67+y); }
     }
-    footer(d,mv,temp);
+    footer(d,temp);
 }
+#if QR_DYNAMIC
+// The base contains "HM213-" and six NUL bytes. For a fixed QR format,
+// each suffix bit changes a fixed set of data and error-correction modules.
+static void label_qr(uint8_t *dest, const char *name) {
+    memcpy(dest, qr, sizeof qr);
+    for (unsigned i=0; i<6; ++i) {
+        unsigned ch = (uint8_t)name[6+i];
+        for (unsigned bit=0; bit<7; ++bit) {
+            if (!(ch & (1u << bit))) continue;
+            for (unsigned j=0; j<sizeof qr; ++j)
+                dest[j] ^= qr_delta[i][bit][j];
+        }
+    }
+}
+#endif
 void draw_start(const char *name) {
     memset(frame,0xff,sizeof frame);
+#if QR_DYNAMIC
+    uint8_t modules[sizeof qr];
+    label_qr(modules, name);
+#else
+    const uint8_t *modules = qr;
+#endif
 #if QR_WECHAT
     const int left = (104-QR_SCALE*QR_SIDE)/2;
     const int top = left;
@@ -157,17 +177,17 @@ void draw_start(const char *name) {
         }
     }
 #else
-    const int left = 14, top = 10;
+    const int left = 14, top = 12; // four white modules above and below
     label(102,20,"微信小程序");
     label(102,45,"扫标签校时");
     // HM213-xxxxxx takes 125 pixels plus eleven one-pixel gaps.
     int name_x=(212-136)/2;
     for (int i=0; i<12 && name[i]; ++i) {
         const char ch[]={name[i],0};
-        name_x=label(name_x,85,ch)+1;
+        name_x=label(name_x,87,ch)+1;
     }
 #endif
     for (int y=0; y<QR_SIDE; ++y) for (int x=0; x<QR_SIDE; ++x)
-        if (qr[y*((QR_SIDE+7)/8)+x/8] & (1u<<(x&7)))
+        if (modules[y*((QR_SIDE+7)/8)+x/8] & (1u<<(x&7)))
             bar(left+QR_SCALE*x,top+QR_SCALE*y,QR_SCALE,QR_SCALE);
 }

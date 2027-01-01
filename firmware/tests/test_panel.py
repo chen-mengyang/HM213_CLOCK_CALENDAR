@@ -319,9 +319,6 @@ if __name__ == "__main__":
     builds = [Path(arg) for arg in sys.argv[1:]]
     if not builds:
         root = Path(__file__).resolve().parents[1]
-        path = root / ".device-id"
-        if not path.exists():
-            raise SystemExit("Run build.py first or pass an ELF path for an explicit device ID")
-        builds = [root / f"out/p6-{path.read_text('ascii').strip().upper()}/hm213.elf"]
+        builds = [root / "out/p6-auto/hm213.elf"]
     for elf in builds:
         check(elf)

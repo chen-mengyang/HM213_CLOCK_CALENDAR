@@ -22,12 +22,7 @@ args.add_argument("--elf", type=Path)
 args.add_argument("--wechat", type=Path, help="optional hm_epaper_wechat source root")
 args.add_argument("--wechat-qr", type=Path, help="original WeChat QR used to build this ELF")
 opts = args.parse_args()
-elf = opts.elf
-if elf is None:
-    path = here/".device-id"
-    if not path.exists():
-        args.error("Run build.py first or specify --elf for an explicit device ID")
-    elf = here / f"out/p6-{path.read_text('ascii').strip().upper()}/hm213.elf"
+elf = opts.elf or here/"out/p6-auto/hm213.elf"
 uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
 uc.mem_map(base,0x20000)
 with elf.open("rb") as f:
@@ -101,11 +96,24 @@ def screen(name):
 
 assert snapshot()[:7]==bytes.fromhex("e9070001000000")
 binary=elf.with_suffix(".bin").read_bytes()
-device=re.search(rb"HM213-[0-9A-F]{6}\x00",binary)[0][:-1]
-assert bytes.fromhex(device[-6:].decode())[::-1]+bytes.fromhex("1342DE") in binary
-uc.mem_write(scratch,device+b"\0")
-call("draw_start",scratch)
-screen("pair")
+if "hm213_address" in syms:
+    # The same compiled code must produce different GAP names and label
+    # images on two boards, and the first name again after switching back.
+    for address in [0x123456b38695, 0x12345612345f, 0x123456b38695]:
+        device = ("HM213-%06X" % ((address >> 24) ^ (address & 0xffffff))).encode()
+        uc.mem_write(scratch,address.to_bytes(6,"little"))
+        call("hm213_set_name",scratch)
+        assert bytes(uc.mem_read(syms["hm213_name"],13)) == device+b"\0"
+        assert device in bytes(uc.mem_read(syms["device_info"],40))
+        call("draw_start",syms["hm213_name"])
+        screen("pair")
+    assert device==b"HM213-A1B2C3"
+else:
+    device=re.search(rb"HM213-[0-9A-F]{6}\x00",binary)[0][:-1]
+    assert bytes.fromhex(device[-6:].decode())[::-1]+bytes.fromhex("1342DE") in binary
+    uc.mem_write(scratch,device+b"\0")
+    call("draw_start",scratch)
+    screen("pair")
 ref=bytes([0x91,235,7,0,2,1,55,0,6,6,10,25])
 
 
@@ -225,7 +233,19 @@ for index,wrong in [(0,0x94),(1,0),(3,12),(4,32),(4,0),(5,24),(6,60),(7,60),
     assert not accept(v) and snapshot()==ref[1:8]+bytes(6)
 for bad in (ref[:-1],ref+b"\0",ref[:9]+bytes(3),ref[:3]+bytes((1,29))+ref[5:]):
     assert not accept(bad)
-call("draw_clock",state,3040,23)
+def voltage_header(millivolts):
+    call("draw_clock",state,millivolts,23)
+    pixels=bytes(uc.mem_read(syms["frame"],2756))
+    screen_img=Image.frombytes("1",(104,212),pixels).transpose(Image.Transpose.ROTATE_270)
+    assert not screen_img.crop((158,0,206,2)).getbbox()
+    assert not screen_img.crop((158,17,206,19)).getbbox()
+    assert not screen_img.crop((207,6,210,13)).getbbox()
+    return screen_img.crop((159,2,205,17)).tobytes()
+
+assert voltage_header(3275)==voltage_header(3284)
+assert voltage_header(3274)!=voltage_header(3275)
+assert voltage_header(0)==voltage_header(3601)!=voltage_header(3600)
+call("draw_clock",state,3280,23)
 screen("clock")
 call("draw_clock",state,3000,-128)
 screen("voltage")

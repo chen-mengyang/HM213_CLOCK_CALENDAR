@@ -4,7 +4,7 @@
 
 | 项目 | 核对内容 | 与 HM213 的关系 |
 | --- | --- | --- |
-| [tpunix/HMCLOCK 中文原版](https://github.com/tpunix/HMCLOCK/tree/0d1a576da2365b7fc1efa0d9e4174b784282152a) | [支持的屏幕](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/Readme.MD)、[板型初始化](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/src/user_peripheral.c#L194-L199)、[手机端](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/weble/webApp.html)、[时钟记录](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/src/user_custs1_impl.c) | A41/A55 黑白 212 × 104，五点和六点两种接线。沿用蓝牙校时所需的广播名、特征属性和数据格式。没有移植自写 Flash、升级和晶振校准功能。 |
+| [tpunix/HMCLOCK 中文原版](https://github.com/tpunix/HMCLOCK/tree/0d1a576da2365b7fc1efa0d9e4174b784282152a) | [支持的屏幕](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/Readme.MD)、[板型初始化](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/src/user_peripheral.c#L194-L199)、[手机端](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/weble/webApp.html)、[时钟记录](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/src/user_custs1_impl.c) | A41/A55 黑白 212 × 104，五点和六点两种接线。沿用设备编号算法、校时特征属性和数据格式，广播名前缀改为 `HM213-`。没有移植自写 Flash、升级和晶振校准功能。 |
 | [terenceang/HMCLOCK-EN](https://github.com/terenceang/HMCLOCK-EN) | [A41 排线和主板资料](https://github.com/terenceang/HMCLOCK-EN/blob/main/Hardware/HINK-E0213A41-FPC.md) | 对照排线和接线。只看屏幕型号不能确认主控、供电和固件。英文分支声明的 MIT 范围有限。 |
 | [zhuannn/HMCLOCK](https://github.com/zhuannn/HMCLOCK) | [月历绘制](https://github.com/zhuannn/HMCLOCK/blob/master/src/user_custs1_impl.c#L957-L1070)、[切换方式](https://github.com/zhuannn/HMCLOCK/blob/master/weble/webApp.html#L309-L333)、[按键与广播](https://github.com/zhuannn/HMCLOCK/blob/master/src/user_peripheral.c#L490-L529) | 有钟面和整月日历两页。其特征记录长度、切换命令和唤醒方式有差异。小程序不向未知设备发模式切换指令。 |
 | [kxn/HMCLOCK](https://github.com/kxn/HMCLOCK/blob/master/BUILD.md) | GNU Arm 工具链与 SDK 6.0.22.1401 | 可用来比较构建流程。本工程从 SDK 工程解析源文件列表，在输出目录生成配置。 |
@@ -12,6 +12,16 @@
 | [solar2ain/ink-tag-da14585](https://github.com/solar2ain/ink-tag-da14585) | [支持设备](https://github.com/solar2ain/ink-tag/blob/main/docs/en/devices.md)，多型号日历和图片管理 | 另有配套管理端。不能仅凭 DA14585 判断 BLE 协议兼容。 |
 | [snowboys/DLG-CLOCK-Calendar](https://github.com/snowboys/DLG-CLOCK-Calendar) | 彩色价签、离线日历和校准 | 与本次单色表盘分开考虑。 |
 | [5Breeze/HMCLOCK_ESP32SERVER](https://github.com/5Breeze/HMCLOCK_ESP32SERVER) | 由 ESP32 作为授时端 | 本项目直接由微信发送本地时间，无需另装 Wi-Fi 主机。 |
+
+## 设备编号
+
+[原版 HMCLOCK 的编号算法](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/src/user_peripheral.c#L124-L152)将 OTP 中的蓝牙地址分成两组，每组三字节，逐对异或。HM213 的[自动编号实现](src/identity.c)沿用这一计算方式。按 SDK 的小端存储顺序，六字节地址 `b[0]…b[5]` 对应的三个结果依次为 `b[2] ^ b[5]`、`b[1] ^ b[4]`、`b[0] ^ b[3]`。每个结果转成两位大写十六进制，保留前导零。固件先生成名称，再设置静态随机地址的最高两位。型号只出现在前缀 `HM213-` 中。
+
+若 OTP 中的 `BD_ADDR` 六字节全为 `00` 或全为 `FF`，固件调用 [Renesas SDK 6.0.22.1401](https://www.renesas.com/en/document/swo/sdk60221401-da1453x-da145856) 的 `default_app_generate_unique_static_random_addr`，用生产时间戳和测试站信息生成稳定地址，再按相同规则计算编号。可在 SDK 的 `sdk/app_modules/src/app_default_hnd/app_default_handlers.c` 中核对。此过程只读主控 OTP。
+
+默认 `--id auto` 允许相同板型共用一个 BIN。六位编号只有 24 位，不同地址可能得到相同结果。若需固定编号，按[构建说明](README.md#设备编号)分别指定 `--id`，每台使用不同的值。开机设备标签由[显示代码](src/display.c)按本机名称动态生成。微信扫一扫版共用小程序入口码，设备名称仍以开机页文字为准。
+
+[仿真测试](tests/test_clock.py)在同一份自动编号固件中依次模拟两块板，再切回第一块。示例地址 `0x123456B38695` 的两半异或得到 `A1B2C3`，`0x12345612345F` 得到 `000009`。切回第一块时应再次显示 `HM213-A1B2C3`。这些示例只用于验证编号和开机画面，实机编号需从板上读取。
 
 ## 实现取舍
 

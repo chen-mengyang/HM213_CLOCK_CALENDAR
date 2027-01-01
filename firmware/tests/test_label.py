@@ -34,14 +34,11 @@ def unpack(folder, expected, direct):
 
 with TemporaryDirectory() as temp:
     base=Path(temp)
-    path=base/".device-id"
-    generated=device_id(None,path)
-    assert re.fullmatch("[0-9A-F]{6}",generated)
-    assert device_id("a1b2c3",path)=="A1B2C3"
-    assert device_id(None,path)==generated
+    assert device_id(None)==device_id("AUTO")=="auto"
+    assert device_id("a1b2c3")=="A1B2C3"
     for bad_id in ["", "12345", "HM213-A1B2C3", "12345G", "1234567"]:
         try:
-            device_id(bad_id,path)
+            device_id(bad_id)
         except ValueError:
             continue
         raise AssertionError("Invalid device ID accepted")

@@ -2,7 +2,6 @@
 import argparse
 import os
 import re
-import secrets
 import shutil
 import struct
 import subprocess
@@ -38,9 +37,37 @@ def replace(text, before, after):
     return text.replace(before, after)
 
 
+def dynamic_label(config):
+    """Fixed QR version/mask and byte mode keep the module deltas linear."""
+    def packed(payload):
+        qr = qrcode.QRCode(version=1, error_correction=qrcode.constants.ERROR_CORRECT_M,
+                           border=0, mask_pattern=0)
+        qr.add_data(qrcode.util.QRData(payload, mode=qrcode.util.MODE_8BIT_BYTE), optimize=0)
+        qr.make(fit=False)
+        return bytes(sum(int(bit)<<i for i,bit in enumerate(row[start:start+8]))
+                     for row in qr.get_matrix() for start in (0,8,16))
+
+    base = packed(b"HM213-"+bytes(6))
+    lines = ["#define QR_WECHAT 0", "#define QR_DYNAMIC 1", "enum { QR_SIDE=21, QR_SCALE=3 };",
+             "static const uint8_t qr[]={" + ",".join(map(str,base)) + "};",
+             "static const uint8_t qr_delta[6][7][63]={"]
+    for pos in range(6):
+        lines.append("{")
+        for bit in range(7):
+            suffix = bytearray(6)
+            suffix[pos] = 1 << bit
+            other = packed(b"HM213-"+suffix)
+            lines.append("{" + ",".join(str(x^y) for x,y in zip(base, other)) + "},")
+        lines.append("},")
+    lines.append("};")
+    (config/"label.inc").write_text("\n".join(lines)+"\n",encoding="ascii")
+
+
 def startup_label(config, name, wechat_qr):
     """Pack the QR modules, without storing private tokens in source or logs."""
-    payload = name.encode("ascii")
+    if not name and not wechat_qr:
+        return dynamic_label(config)
+    payload = name.encode("ascii") if name else None
     if wechat_qr:
         from PIL import Image
         from zxingcpp import BarcodeFormat, read_barcodes
@@ -71,7 +98,7 @@ def startup_label(config, name, wechat_qr):
     for row in matrix:
         for start in range(0, side, 8):
             packed.append(sum(int(bit) << i for i,bit in enumerate(row[start:start+8])))
-    text = (f"#define QR_WECHAT {int(bool(wechat_qr))}\n"
+    text = (f"#define QR_WECHAT {int(bool(wechat_qr))}\n#define QR_DYNAMIC 0\n"
             f"enum {{ QR_SIDE={side}, QR_SCALE={scale} }};\n"
             "static const uint8_t qr[]={" + ",".join(map(str,packed)) + "};\n")
     (config/"label.inc").write_text(text, encoding="ascii")
@@ -84,7 +111,12 @@ def configure(sample, out, name, suffix, wechat_qr):
     for path in (sample / "src/config").glob("*.h"):
         t = path.read_text(encoding="utf-8-sig")
         if path.name == "user_config.h":
-            t = replace(t, "DLG-PRPH", name)
+            if name:
+                t = replace(t, "DLG-PRPH", name)
+            else:
+                t = replace(t, '#define USER_DEVICE_NAME        "DLG-PRPH"',
+                            '#define HM213_HW_ID 1\nextern char hm213_name[13];\n'
+                            '#define USER_DEVICE_NAME hm213_name')
             t = replace(t, "= ARCH_SLEEP_OFF;", "= ARCH_EXT_SLEEP_ON;")
             a = t.index("#define USER_ADVERTISE_DATA ")
             b = t.index("#define USER_ADVERTISE_DATA_LEN", a)
@@ -92,9 +124,14 @@ def configure(sample, out, name, suffix, wechat_qr):
             # Avoid sharing the demo board's public address if OTP is blank.
             t = replace(t, "USER_CFG_ADDRESS_MODE       APP_CFG_ADDR_PUB",
                         "USER_CFG_ADDRESS_MODE       APP_CFG_ADDR_STATIC")
-            mac = bytes.fromhex(suffix)[::-1] + bytes.fromhex("1342DE")
-            addr = "{" + ",".join(f"0x{i:02x}" for i in mac) + "}"
-            t = replace(t, ".addr = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00}", ".addr = " + addr)
+            if name:
+                mac = bytes.fromhex(suffix)[::-1] + bytes.fromhex("1342DE")
+                addr = "{" + ",".join(f"0x{i:02x}" for i in mac) + "}"
+                t = replace(t, ".addr = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00}", ".addr = " + addr)
+        elif path.name == "user_callback_config.h" and not name:
+            t = replace(t, '#include "user_peripheral.h"',
+                        '#include "user_peripheral.h"\nvoid hm213_address(struct bd_addr *address);')
+            t = replace(t, "default_app_generate_static_random_addr,", "hm213_address,")
         elif path.name == "da14585_config_advanced.h":
             t = replace(t, "CFG_RET_DATA_SIZE    (2048)", "CFG_RET_DATA_SIZE    (3072)")
         elif path.name == "user_modules_config.h":
@@ -119,23 +156,20 @@ def startup(sdk, out):
         yield path
 
 
-def device_id(value, path=HERE / ".device-id"):
-    """One stable local default per checkout. Explicit IDs never replace it."""
-    if value is None:
-        if not path.exists():
-            with path.open("x", encoding="ascii") as f:
-                f.write(secrets.token_hex(3).upper() + "\n")
-        value = path.read_text(encoding="ascii").strip()
+def device_id(value):
+    """By default one binary works on different boards."""
+    if value is None or value.lower() == "auto":
+        return "auto"
     if not re.fullmatch("[0-9a-fA-F]{6}", value):
-        raise ValueError("--id or .device-id must contain exactly six hexadecimal digits")
+        raise ValueError("--id must be auto or exactly six hexadecimal digits")
     return value.upper()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, default=os.getenv("DA145XX_ROOT", DEFAULT_SDK))
-    parser.add_argument("--id", help="six hex digits per clock (default: generated once in .device-id)")
-    parser.add_argument("--print-id", action="store_true", help="print the clock ID and exit")
+    parser.add_argument("--id", help="optional six hex digit override (default: auto from the board)")
+    parser.add_argument("--print-id", action="store_true", help="print auto or the explicit ID and exit")
     parser.add_argument("--pads", type=int, choices=[5,6], default=6)
     parser.add_argument("--full-only", action="store_true", help="only use the panel's factory full refresh")
     parser.add_argument("--wechat-qr", type=Path, help="private square WeChat preview or release QR image")
@@ -150,7 +184,7 @@ def main():
     if args.print_id:
         print(suffix)
         return
-    name = "HM213-" + suffix
+    name = None if suffix=="auto" else "HM213-" + suffix
     sample = root / "projects/target_apps/ble_examples/ble_app_peripheral"
     sdk = root / "sdk"
     uv = sample / "Keil_5"
@@ -218,10 +252,10 @@ def main():
     sp,pc = struct.unpack_from("<II",raw)
     if not (0x07fc9000<=sp<0x07fd7000 and sp%8==0 and 0x07fc0110<pc<0x07fc0000+len(raw) and pc&1):
         raise RuntimeError("Bad RAM vectors")
-    if name.encode() not in raw or len(raw)>0xc000:
+    if (name or "HM213-000000").encode() not in raw or len(raw)>0xc000:
         raise RuntimeError("Unexpected name or RAM image size")
     print(run("size",elf).strip())
-    print(f"{name}, {len(raw)} bytes, SP={sp:#x} PC={pc:#x}, RAM image: {binary}")
+    print(f"{name or 'HM213-(board ID)'}, {len(raw)} bytes, SP={sp:#x} PC={pc:#x}, RAM image: {binary}")
 
 
 if __name__ == "__main__":
