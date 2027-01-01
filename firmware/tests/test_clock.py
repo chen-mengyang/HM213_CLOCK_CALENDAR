@@ -20,6 +20,7 @@ here = Path(__file__).resolve().parents[1]
 args = argparse.ArgumentParser()
 args.add_argument("--elf", type=Path, default=here/"out/p6-213A41/hm213.elf")
 args.add_argument("--wechat", type=Path, help="optional hm_epaper_wechat source root")
+args.add_argument("--wechat-qr", type=Path, help="original WeChat QR used to build this ELF")
 opts = args.parse_args()
 elf = opts.elf
 uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
@@ -82,7 +83,14 @@ def screen(name):
     assert 400 < im.histogram()[0] < 14000
     if name == "pair":
         tags = read_barcodes(im.convert("L"))
-        assert len(tags)==1 and tags[0].text == device.decode(), tags
+        expected = device
+        if opts.wechat_qr:
+            with Image.open(opts.wechat_qr) as src:
+                raw_codes=read_barcodes(src.convert("RGB"))
+            assert len(raw_codes)==1
+            expected=raw_codes[0].bytes
+        assert len(tags)==1 and tags[0].bytes==expected, "212x104 QR did not round-trip"
+        print("Native 212x104 startup QR verified:", "WeChat" if opts.wechat_qr else "device label")
     im.resize((848,416),Image.Resampling.NEAREST).save(elf.parent/(name+".png"))
 
 

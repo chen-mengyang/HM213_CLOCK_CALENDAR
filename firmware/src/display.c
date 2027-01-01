@@ -144,9 +144,21 @@ void draw_clock(const Calendar *d, unsigned mv, int temp) {
 }
 void draw_start(const char *name) {
     memset(frame,0xff,sizeof frame);
-    for (int y=0; y<21; ++y) for (int x=0; x<21; ++x)
-        if (qr[y] & (1u<<x)) bar(14+3*x,10+3*y,3,3);
+#if QR_WECHAT
+    const int left = (104-QR_SCALE*QR_SIDE)/2;
+    const int top = left;
+    label(118,8,"微信扫一扫");
+    label(118,31,"小程序校时");
+    bar(110,54,96,1);
+    label(114,62,"DLG-CLOCK");
+    label(128,81,name+10);
+#else
+    const int left = 14, top = 10;
     label(102,20,"微信小程序");
     label(102,45,"扫标签校时");
     label(28,85,name);
+#endif
+    for (int y=0; y<QR_SIDE; ++y) for (int x=0; x<QR_SIDE; ++x)
+        if (qr[y*((QR_SIDE+7)/8)+x/8] & (1u<<(x&7)))
+            bar(left+QR_SCALE*x,top+QR_SCALE*y,QR_SCALE,QR_SCALE);
 }

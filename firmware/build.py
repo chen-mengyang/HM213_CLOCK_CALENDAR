@@ -5,6 +5,7 @@ import re
 import shutil
 import struct
 import subprocess
+from urllib.parse import urlsplit
 import qrcode
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -36,17 +37,49 @@ def replace(text, before, after):
     return text.replace(before, after)
 
 
-def configure(sample, out, name, suffix):
+def startup_label(config, name, wechat_qr):
+    """Pack the QR modules, without storing private tokens in source or logs."""
+    payload = name.encode("ascii")
+    if wechat_qr:
+        from PIL import Image
+        from zxingcpp import BarcodeFormat, read_barcodes
+        with Image.open(wechat_qr) as source:
+            codes = read_barcodes(source.convert("RGB"))
+        if len(codes) != 1 or codes[0].format != BarcodeFormat.QRCode:
+            raise ValueError("Expected one square WeChat QR code")
+        payload = codes[0].bytes
+        uri = urlsplit(payload.decode("ascii"))
+        if (uri.scheme not in {"http", "https"} or
+                uri.hostname not in {"mp.weixin.qq.com", "weixin.qq.com", "wxaurl.cn"} or
+                not uri.path.strip("/") or uri.username or uri.password):
+            raise ValueError("Expected a WeChat mini program QR, not a device label or web link")
+    # Leave at least four modules of quiet zone on all sides. Never downsample
+    # modules or use a fragile single pixel per module on a 104-pixel panel.
+    for level in (qrcode.constants.ERROR_CORRECT_M, qrcode.constants.ERROR_CORRECT_L):
+        qr = qrcode.QRCode(error_correction=level, border=0)
+        qr.add_data(payload, optimize=0)
+        qr.make()
+        matrix = qr.get_matrix()
+        side = len(matrix)
+        scale = 104 // (side+8)
+        if scale >= 2:
+            break
+    else:
+        raise ValueError("QR too dense for 104 px. Use a shorter WeChat QR or omit --wechat-qr")
+    packed = []
+    for row in matrix:
+        for start in range(0, side, 8):
+            packed.append(sum(int(bit) << i for i,bit in enumerate(row[start:start+8])))
+    text = (f"#define QR_WECHAT {int(bool(wechat_qr))}\n"
+            f"enum {{ QR_SIDE={side}, QR_SCALE={scale} }};\n"
+            "static const uint8_t qr[]={" + ",".join(map(str,packed)) + "};\n")
+    (config/"label.inc").write_text(text, encoding="ascii")
+
+
+def configure(sample, out, name, suffix, wechat_qr):
     config = out / "config"
     config.mkdir(exist_ok=True)
-    # Standard version 1-M alphanumeric QR. The label contains only the
-    # complete BLE name. It neither opens a URL nor initiates a connection.
-    qr = qrcode.QRCode(version=1, error_correction=qrcode.constants.ERROR_CORRECT_M, border=0)
-    qr.add_data(name)
-    qr.make(fit=False)
-    rows = [sum(int(bit) << i for i,bit in enumerate(row)) for row in qr.get_matrix()]
-    (config/"label.inc").write_text("static const uint32_t qr[]={" +
-                                    ",".join(map(str,rows)) + "};\n", encoding="ascii")
+    startup_label(config, name, wechat_qr)
     for path in (sample / "src/config").glob("*.h"):
         t = path.read_text(encoding="utf-8-sig")
         if path.name == "user_config.h":
@@ -91,7 +124,9 @@ def main():
     parser.add_argument("--id", default="213A41", help="unique 6 hexadecimal digits per clock")
     parser.add_argument("--pads", type=int, choices=[5,6], default=6)
     parser.add_argument("--full-only", action="store_true", help="disable experimental scan bands")
+    parser.add_argument("--wechat-qr", type=Path, help="private square WeChat preview or release QR image")
     args = parser.parse_args()
+    wechat_qr = args.wechat_qr.resolve(strict=True) if args.wechat_qr else None
     root = args.sdk.resolve()
     os.chdir(HERE)
     suffix = args.id.upper()
@@ -105,9 +140,10 @@ def main():
     if not project.exists():
         parser.error("Set --sdk to the DA145xx_SDK/6.0.22.1401 directory")
     target = next(t for t in ElementTree.parse(project).iter("Target") if t.findtext("TargetName")=="DA14585")
-    out = Path("out") / (f"p{args.pads}-{suffix}" + ("-full" if args.full_only else ""))
+    out = Path("out") / (f"p{args.pads}-{suffix}" + ("-full" if args.full_only else "")
+                         + ("-wechat" if wechat_qr else ""))
     out.mkdir(parents=True, exist_ok=True)
-    config = configure(sample,out,name,suffix)
+    config = configure(sample,out,name,suffix,wechat_qr)
     includes = [Path("src"),config]
     for raw in target.findtext("TargetOption/TargetArmAds/Cads/VariousControls/IncludePath").split(";"):
         directory = (uv / raw.replace("\\", "/")).resolve()

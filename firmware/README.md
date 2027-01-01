@@ -7,12 +7,12 @@
 | ![开机设备名和二维码](assets/pair.png) | ![冬月廿五，距春节 35 天](assets/clock.png) |
 | ![距谷雨八天](assets/term.png) | ![正月初一，温度不可用时显示供电电压](assets/spring.png) |
 
-以上是由 ARM 固件实际绘制的像素放大图，使用模拟输入。**当前为 RAM 试验版**，已完成交叉编译和软件仿真，尚未在实物上验证蓝牙、屏幕或长期走时。仓库不含可直接写入 Flash 的镜像。
+以上是 ARM 固件绘制的像素放大图，使用模拟输入。**当前为 RAM 试验版**，不含可直接写入 Flash 的镜像。六触点 A41 样板已通过电脑蓝牙校时和跨分钟走时测试。测试时，开机和两帧时钟的 2,756 字节显存分别读回一致，但样板屏幕中部仍保留旧价签。完整显示、长时间走时、手机微信实扫和五触点实机仍需验证。
 
 ## 同一个微信小程序怎么用
 
-1. 在手机微信打开有访问权限的「墨水屏校时」小程序或开发版，允许蓝牙。开发者可从配套的 [hm_epaper_wechat](https://github.com/chen-mengyang/hm_epaper_wechat) 工程生成自己的预览码。设备上的二维码只包含设备名，需在小程序内点「扫标签」读取。
-2. 点「2.13 英寸」再点「搜索附近设备」，或直接扫开机页的标签。默认名称是 `DLG-CLOCK-213A41`。核对名称后点「连接」，再点「同步时间」。看到「时间已发送」后检查屏幕。搜索、扫码、连接都不会自动校时。
+1. 根据开机页文字选择入口。显示「微信扫一扫」时，用微信扫一扫打开小程序。带设备参数的码会预填完整名称，点「搜索附近设备」。显示「微信小程序 / 扫标签校时」时，先打开「墨水屏校时」，再点小程序内的「扫标签」读取蓝牙名称。
+2. 也可手动选「2.13 英寸」再点「搜索附近设备」。默认名称是 `DLG-CLOCK-213A41`。核对名称后点「连接」，再点「同步时间」。看到「时间已发送」后检查屏幕。搜索、扫码、连接都不会自动校时。
 3. 要给另一块屏同步，点「切换设备」，选「4.2 英寸」，连接 `HM42-…` 后点「仅校时」或「同步日历和时间」。照片、日程只发给支持该功能的 4.2 英寸设备。
 4. 校时后可以断开手机。新固件启动时约每 400 ms 广播一次，已校时且断开后约每 1.5 秒广播一次。没有外接按键也能再次搜索。免配对，请在可信环境中使用。原版 HMCLOCK 和商家固件的广播时机可能不同。
 
@@ -40,12 +40,32 @@ python -m pip install -r requirements.txt
 python build.py --sdk C:/Renesas/DA145xx_SDK/6.0.22.1401 --pads 6 --id 213A41
 ```
 
-构建只需要 Python 依赖中的 qrcode。也可设置环境变量 `DA145XX_ROOT` 指向包含 sdk 和 projects 两个子目录的版本根目录。构建目录为 `out/p6-213A41/`，生成 `hm213.elf`、`hm213.map` 和 `hm213.bin`。不会连接硬件或修改 SDK。
+默认设备标签版只需要 Python 依赖中的 qrcode。也可设置环境变量 `DA145XX_ROOT` 指向包含 sdk 和 projects 两个子目录的版本根目录。构建目录为 `out/p6-213A41/`，生成 `hm213.elf`、`hm213.map` 和 `hm213.bin`。不会连接硬件或修改 SDK。
 
 - 每台新时钟请使用不同的六位十六进制 `--id`。设备名称、二维码和 BLE 静态随机地址会同时改变。相同编号的镜像会使用相同蓝牙地址。
 - 五点板用 `--pads 5`。默认在每分钟变化时用面板预置波形刷新覆盖变化区域的扫描带，最窄 160 行，连续八次后全刷。缩小扫描带只是实验功能，可能仍会闪烁。加 `--full-only` 生成独立的全刷对照版。
-- 先保留原板完整备份，确认供电、下载接口和主控，再由支持 DA14585 的调试器加载 ELF 到 SRAM。裸 BIN 的加载地址是 `0x07FC0000`，前两个小端 32 位字为初始 MSP 和复位入口。只在 RAM 中测试。本工程没有开机自刷或 OTP 写入流程。不要把裸 BIN 当作带引导头的 SPI Flash 镜像。
+- 确认供电、下载接口和主控后，由支持 DA14585 的调试器加载 ELF 到 SRAM。裸 BIN 的加载地址是 `0x07FC0000`，前两个小端 32 位字为初始 MSP 和复位入口。只在 RAM 中测试。本工程没有开机自刷或 OTP 写入流程。不要把裸 BIN 当作带引导头的 SPI Flash 镜像。
 - 首次上板依次检查开机码、屏幕朝向、首次校时、跨分钟刷新、断开重连、零点切换和静态电流。若显示异常先停用局部刷新。RAM 试跑断电即失效，墨水屏可能保留最后一帧。重新加载后要再次校时。
+
+## 生成微信扫一扫版
+
+准备 [hm_epaper_wechat](https://github.com/chen-mengyang/hm_epaper_wechat) 小程序项目，在本地配置有预览权限的 AppID。登录微信开发者工具并启用服务端口。下面以 PowerShell 7 为例，在本固件目录执行。把第一行改为实际路径。第一条脚本会按[微信开发者工具预览流程](https://developers.weixin.qq.com/miniprogram/dev/devtools/cli.html)生成开发预览码，不提交审核。
+
+```powershell
+$app = 'C:/work/hm_epaper_wechat'
+$id = '213A41'
+$name = "DLG-CLOCK-$id"
+& "$app/preview.ps1" -Device $name
+$qr = "$app/.cache/$name/preview.png"
+python build.py --id $id --wechat-qr $qr
+python tests/test_clock.py --elf "out/p6-$id-wechat/hm213.elf" --wechat-qr $qr --wechat $app
+```
+
+固件输出在 `out/p6-213A41-wechat/`，测试会生成实际开机预览 `pair.png`，并从 212 × 104 的单色像素解码回原始内容。微信扫码携带 `pages/home/home?device=DLG-CLOCK-213A41`，设备编号应与构建参数对应。原有无参数入口仍可手动选 4.2 英寸。扫码不会抢占进行中的连接或传输。
+
+开发预览码有时效和账号限制。过期后可在电脑上生成新码，直接用手机扫电脑上的码，再连接已运行的设备。要更新设备开机页则需要重新构建和加载。临时码、带码程序和开机预览仅留在本机。没有指定 `--wechat-qr` 时仍生成无时效的设备名称标签。
+
+已发布的小程序可提供[官方方形二维码](https://developers.weixin.qq.com/miniprogram/dev/server/API/qrcode-link/qr-code/api_createqrcode.html)。该构建选项不接受圆形小程序码。二维码采用整数倍像素显示，四周至少留四个模块的白边。若内容太长，程序会拒绝生成难以识别的单像素码。
 
 ## 蓝牙接口
 
@@ -65,6 +85,7 @@ FF01 读取依次为公历年低字节、高字节、月减一、日、时、分
 
 ```powershell
 python tests/test_clock.py
+python tests/test_label.py
 python tests/test_panel.py
 # 可选，需要 Node.js 和另一个仓库的本地源码
 python tests/test_clock.py --wechat C:/work/hm_epaper_wechat

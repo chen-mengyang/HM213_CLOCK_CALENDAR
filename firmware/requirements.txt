@@ -1,4 +1,5 @@
-# First dependency for build.py. The rest are for the optional tests and tools.
+# Basic builds need qrcode. WeChat QR import also uses Pillow and zxing-cpp.
+# ARM tests additionally need pyelftools and unicorn.
 qrcode>=8,<9
 Pillow>=10
 pyelftools>=0.30
