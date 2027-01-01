@@ -1,0 +1,12 @@
+* text=auto
+.gitattributes text eol=lf
+.gitignore text eol=lf
+*.md text eol=lf
+*.FCMacro text eol=lf
+LICENSE text eol=lf
+*.FCStd binary
+*.step binary
+*.3mf binary
+*.stl binary
+*.png binary
+*.pdf binary

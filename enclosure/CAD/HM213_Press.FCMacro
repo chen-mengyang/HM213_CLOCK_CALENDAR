@@ -1,0 +1,519 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2027 chen-mengyang
+"""HM213 Press · 直边一体前壳，双件桌钟，FreeCAD 26
+按照从背面查看的方向，X 向右、Y 向上、Z 朝后盖。正面在 Z=0。
+修改以下参数重新执行，在用户主目录生成新的带时间戳文件夹。
+"""
+import FreeCAD as App, Part, MeshPart
+import math, time, zipfile
+from pathlib import Path
+from xml.sax.saxutils import escape
+V=App.Vector
+# 只需按实物修改这里。线性单位 mm，角度单位为度。
+EXPORT_ADJUST=True           # 同时输出 0.00 和 0.10 mm 的主壳及试框
+TAG_X,TAG_Y=66.2,30.5        # 整块价签，包含两端天线和折排线的定位净空
+WIN_X,WIN_Y=51.0,25.4        # 可视内口
+WIN_DX,WIN_DY=0.,0.          # 背面看，右和上为正
+TILT=12.0                    # 屏幕与竖直方向的夹角
+SLOT_Y,SLOT_X=11.0,.85       # 触片槽宽、厚
+PLATE_H=9.0                  # 金属底片高，不含焊耳
+SPAN=73.0                    # 两触片背靠面相距，适配 65 mm 平头电芯
+USB_Z=21.5                   # 插座中心到屏幕正面
+TAPE=.50                     # 自带背胶压实后的厚度，接口高度随之调整
+USB_GAP=.325                 # USB 金属壳每侧理论净距，推荐 .275 ~ .45
+USB_NOSE=1.25                # 插座前端超过 PCB 边的长度（估算）
+PCB_L=28.5                   # 实物板长，含板尾两角，不含插座前凸
+PCB_W=17.2                   # 充电板宽度估值
+PCB_T=1.15                   # 充电板厚度估值
+EDGE_PLAY=.25                # 两条长边各自与止挡的间隙
+PRESS=.05                    # 后盖左右每侧局部过盈量，越大越紧
+VERT_GAP=.16                 # 上、下定位面各自的余量
+END_GAP=.20                  # 充电板尾端到主壳止挡的间隙
+RIM_H=3.0                    # 周圈相对后盖内平面的高度
+RIM_T=1.0                    # 周圈壁厚，避让触片焊耳和正极
+RIM_W=71.30                  # 环外宽
+RIM_D=29.00                  # 环外短边尺寸
+RIM_R=2.15                   # 环外圆角
+USB_DROP=TAPE+PCB_T+1.75     # 元件面到金属口中心按 1.75 估算
+# 左右外侧面从前到后同宽。内顶面及底面与桌面平行。
+W,X,IN=77.4,38.7,36.7
+Z,TL=34.,2.0
+F,MY=2.,18.
+USB_W,USB_H=9.05,3.35        # 金属外壳示意
+USB_EDGE=-X-.05+USB_NOSE     # 插座面比壳侧面凸 0.05
+USB_WALL=USB_EDGE+X-.14      # 插座上方的外壁有效厚度
+K=math.tan(math.radians(TILT))
+C=math.cos(math.radians(TILT))
+H=36.3
+ROOF=H-1.85
+FLOOR=1.78
+CZ=22.2
+CY=CZ*K+FLOOR+9.56/C
+USB_Y=ROOF+USB_Z*K-USB_DROP/C
+A=SPAN/2; INNER=A-SLOT_X-.90
+assert 1.0<=USB_NOSE<=1.7 and .225<=USB_GAP<=.55 and USB_WALL>.8
+assert 65.5<=TAG_X<=66.9 and 30.15<=TAG_Y<=30.9
+assert 9.9<=TILT<=13.1 and .80<=RIM_T<=1.15 and 72.1<=SPAN<=73.35
+assert .55<=SLOT_X<=1.1 and 9.7<=SLOT_Y<=11.5 and 8<=PLATE_H<=9.8
+assert abs(WIN_DY)<=.6 and abs(WIN_DX)<=1.1 and WIN_Y<=26.4 and WIN_X<=53
+assert 19.5<=USB_Z<=22.7 and 2.85<=USB_DROP<=3.95 and 26.0<=PCB_L<=30.0
+assert 16.65<=PCB_W<=17.85 and .9<=PCB_T<=1.45
+assert .18<=EDGE_PLAY<=.5 and .10<=TAPE<=.90 and 1.0<=RIM_H<=3.0
+assert -.08<=PRESS<=.14 and .1<=VERT_GAP<=.35 and .12<=END_GAP<=.50
+TOP=TAPE
+HALF=PCB_W/2
+EDGE=HALF+EDGE_PLAY
+END=USB_EDGE+PCB_L
+# Leave the wider long shoulder at the top, facing the USB board.
+RIM_BOTTOM=Z*K+2.98
+RIM_TOP=RIM_BOTTOM+RIM_D
+def base_y(z):return K*z
+dev=globals().get('BUILD_ROOT')
+root=Path(dev) if dev else Path.home()/('HM213_Press_'+time.strftime('%Y%m%d_%H%M%S'))
+for sub in ('Print','Check','CAD'): (root/sub).mkdir(exist_ok=True,parents=True)
+def log(*args):
+    msg=' '.join(map(str,args))
+    if App.GuiUp: App.Console.PrintMessage(msg+'\n')
+    else: print(msg,flush=True)
+def box(x0,x1,y0,y1,z0,z1):
+    return Part.makeBox(x1-x0,y1-y0,z1-z0,V(x0,y0,z0))
+def nearbox(x0,x1,y0,y1,z0,z1,s):
+    return box(*sorted([s*x0,s*x1]),y0,y1,z0,z1)
+def prism(x0,x1,zy):
+    p=[V(x0,yy,zz) for zz,yy in zy]
+    return Part.Face(Part.makePolygon(p+[p[0]])).extrude(V(x1-x0,0,0))
+def zxp(y0,y1,zx):
+    p=[V(xx,y0,zz) for zz,xx in zx]
+    return Part.Face(Part.makePolygon(p+[p[0]])).extrude(V(0,y1-y0,0))
+def rr(x0,x1,y0,y1,r,z):
+    # Round corners are true arcs. All loft stations use the same edge order.
+    p=[(x0+r,y0),(x1-r,y0),(x1,y0+r),(x1,y1-r),(x1-r,y1),(x0+r,y1),(x0,y1-r),(x0,y0+r)]
+    a=r*(1-math.sqrt(.5))
+    c=[(x1-a,y0+a),(x1-a,y1-a),(x0+a,y1-a),(x0+a,y0+a)]
+    f=lambda t:V(t[0],t[1],z)
+    es=[]
+    for i in range(4):
+        u,v,w=f(p[i*2]),f(p[i*2+1]),f(p[(i*2+2)%8])
+        es += [Part.makeLine(u,v),Part.Arc(v,f(c[i]),w).toShape()]
+    return Part.Wire(es)
+def loft(*ws):return Part.makeLoft(list(ws),True,True)
+def roundsolid(x0,x1,y0,y1,r,z0,z1):
+    return Part.Face(rr(x0,x1,y0,y1,r,z0)).extrude(V(0,0,z1-z0))
+def join(parts):
+    return parts[0].fuse(parts[1:]).removeSplitter() if len(parts)>1 else parts[0]
+def window(z,d):
+    return rr(-WIN_X/2-d+WIN_DX,WIN_X/2+d+WIN_DX,MY-WIN_Y/2-d+WIN_DY,MY+WIN_Y/2+d+WIN_DY,.85+d,z)
+def outer(z,x,b,t,r):return rr(-x,x,K*z+b,K*z+t,r,z)
+def on_roof(p):
+    p.rotate(V(0,USB_Y,USB_Z),V(1,0,0),-TILT)
+    return p
+def port(x0,x1,dy,dz,r):
+    p=roundsolid(-dz/2,dz/2,-dy/2,dy/2,r,0,x1-x0)
+    p.rotate(V(),V(0,1,0),90)
+    p.translate(V(x0,USB_Y,USB_Z))
+    return on_roof(p)
+def shell():
+    # Full-width enclosure. Only the perimeter edge breaks are chamfered.
+    s=loft(outer(0,X-.70,.70,35.30,2.65),outer(1.45,X,0,H,3.00),
+           outer(Z-.12,X,0,H,3.00),outer(Z,X-.12,.12,H-.12,2.88))
+    s=s.cut(loft(outer(F,IN,FLOOR,ROOF,1.55),outer(Z+1,IN,FLOOR,ROOF,1.55)))
+    # The inner face of the bezel is 2 mm from its flat front face.
+    s=s.cut(loft(window(-.1,1.3),window(1.2,0),window(F+.3,0)))
+    # Single close-fitting port and an internal pocket for the edge of the PCB.
+    s=s.cut(port(-41,-35,USB_H+2*USB_GAP,USB_W+2*USB_GAP,1.50+USB_GAP))
+    z0,z1=USB_Z-PCB_W/2-1.7,USB_Z+PCB_W/2+1.35
+    # The tape and the PCB both extend into the mouth. No ledge under the adhesive.
+    s=s.cut(prism(USB_EDGE-.14,-IN+2.3,[(z0,ROOF+K*z0-2.44),(z0,ROOF+K*z0),
+                    (z1,ROOF+K*z1),(z1,ROOF+K*z1-2.44)]))
+    # A small blind notch beneath the seam admits a fingernail or thin plastic pick.
+    s=s.cut(prism(-5.5,5.5,[(Z-1.65,(Z-1.65)*K-.45),(Z-1.65,(Z-1.65)*K+.02),
+           (Z-.58,(Z-.58)*K+1.02),(Z+.3,(Z+.3)*K+1.02),(Z+.3,(Z+.3)*K-.45)]))
+    for side in (-1,1):
+        s=s.cut(nearbox(IN-.15,IN+.48,CY-2.45,CY+2.45,27.8,Z-1.65,side))
+    return s.removeSplitter()
+def tag_seat():
+    p=[]
+    for s in (-1,1):
+        for a,b in [(6.3,11.5),(23.4,29.9)]:
+            p.append(nearbox(TAG_X/2,IN+.10,a,b,1.93,5.2,s))
+        for x1,x2 in [(6.,13.),(21.,26.)]:
+            p.append(nearbox(x1,x2,2.05,MY-TAG_Y/2,1.85,3.7,s))
+            p.append(nearbox(x1,x2,MY+TAG_Y/2,35.3,1.85,3.3,s))
+    return p
+def contact(s):
+    # Ramped guides at the ends carry the two spring terminals.
+    b0=CY-SLOT_Y/2; b1=CY+SLOT_Y/2
+    floor=CZ-PLATE_H/2; tip=CZ+PLATE_H/2+.3
+    foot=INNER
+    q=zxp(b0-1.25,b1+1.25,[(z,x*s) for z,x in [(9.55,36.59),(9.55,37.03),
+                  (tip,37.03),(tip,foot),(13.1,foot)]])
+    q=q.cut(nearbox(A-SLOT_X,A,b0,b1,floor,tip+1,s))
+    q=q.cut(nearbox(INNER-1,A-.04,CY-3.85,CY+3.85,floor,tip+1,s))
+    if s>0: q=q.cut(box(INNER-1,A-SLOT_X-.55,b0-.15,b1+.15,floor-.2,tip+1))
+    return q.removeSplitter()
+def rest(s):
+    # Low anti-roll lip. Its crest is below the screen loading trajectory.
+    x0,x1=sorted([s*14,s*25])
+    p=prism(x0,x1,[(15.4,FLOOR+15.4*K-.18),(15.4,FLOOR+15.4*K+.04),
+                  (17.95,K*17.95+3.34),(CZ,CZ*K+3.34),(CZ,CZ*K+FLOOR-.18)])
+    p=p.cut(Part.makeCylinder(9.61,18,V(x0-3,CY,CZ),V(1,0,0)))
+    return p.removeSplitter()
+def section(x0,x1,ud):
+    return on_roof(prism(x0,x1,[(USB_Z+u,USB_Y+USB_DROP-d) for u,d in ud]))
+def guides():
+    # Two short datum pads for the front long edge and one by the socket.
+    # The tape sticks to the flat roof. The end stop bears on the ear beside the display.
+    p=[]
+    for a,b in [(-35.6,-30.2),(END-8.4,END-3.0)]:
+        p.append(section(a,b,[(-EDGE-3.15,-.10),(-EDGE-.90,1.30),
+                              (-EDGE,1.30),(-EDGE,-.10)]))
+    p.append(section(-IN-.18,-33.5,[(EDGE,-.1),(EDGE,1.30),
+                            (EDGE+1.35,1.30),(EDGE+1.35,-.10)]))
+    p.append(board_stop())
+    return p
+def board_stop():
+    # Short ramp facing the display. Its vertical shoulder faces the PCB, not a pad.
+    return section(END+END_GAP,END+2.80,[(-HALF-2.65,-.12),(-HALF-.18,1.25),
+                    (-HALF+1.78,1.25),(-HALF+1.78,-.12)])
+def friction(press=PRESS):
+    # Shallow lead-in, then a contact land near the free edge of the original 3 mm rim.
+    # The pads sit above the solder tabs. No obstruction is added to the cover.
+    a=RIM_W/2; f=a-press
+    prof=[(Z-4.25,IN+.18),(Z-4.25,IN-.015),(Z-2.65,f),
+          (Z-2.13,f),(Z-.75,a+.28),(Z,a+.42),(Z,IN+.18)]
+    return [zxp(y,y+2.20,[(z,side*x) for z,x in prof])
+            for side in (-1,1) for y in (21.55,31.45)]
+def alignment():
+    # Four short lands outside the tag and compressed battery insertion paths.
+    b,t=RIM_BOTTOM-VERT_GAP,RIM_TOP+VERT_GAP
+    z0=Z-4.85
+    lower=[(z0,FLOOR+K*z0-.14),(z0,FLOOR+K*z0+.02),(Z-1.95,b),(Z-.55,b),
+           (Z,b-.36),(Z,FLOOR+K*Z-.14)]
+    z0=Z-4.12
+    upper=[(z0,ROOF+K*z0+.14),(z0,ROOF+K*z0-.025),(Z-2.00,t),(Z-.55,t),
+           (Z,t+.36),(Z,ROOF+K*Z+.14)]
+    return [prism(*sorted([side*33.15,side*35.35]),p) for side in (-1,1) for p in [lower,upper]]
+def make_base(press=PRESS):
+    return join([shell()]+guides()+friction(press)+alignment()+tag_seat()+[contact(s) for s in (-1,1)]+[rest(s) for s in (-1,1)])
+def make_lid():
+    # The entire rear cover is identical to the HM213 Rim version.
+    # The entire field inside the rim remains at Z. No openings, webs or clips.
+    plate=loft(outer(Z,X-.12,.24,H-.12,2.88),
+               outer(Z+TL-.43,X,.14,H,3.00),
+               outer(Z+TL,X-.43,.57,H-.43,2.57))
+    a=RIM_W/2
+    b,t=RIM_BOTTOM,RIM_TOP
+    rim=roundsolid(-a,a,b,t,RIM_R,Z-RIM_H,Z+.08)
+    well=roundsolid(-a+RIM_T,a-RIM_T,b+RIM_T,t-RIM_T,RIM_R-RIM_T,
+                    Z-RIM_H-.1,Z+.2)
+    return join([plate,rim.cut(well)])
+def mockups():
+    # These are independent reference envelopes. Do not send to the slicer.
+    parts={}
+    def ref(key,label,clr,p):
+        parts[key]=(label,clr,p)
+    ref('Glass','墨水屏玻璃','bac0b8',box(-27.3,31.9,6.9,36.1,2.22,3.29))
+    ref('Paper','白色显示区','eeefe8',box(-25.05,25.05,8.9,34.1,2.20,2.22))
+    pcb=join([box(-27.4,31.9,6.8,36.2,3.29,4.52),box(-32.45,-27.3,10.55,32.1,3.29,4.52)])
+    ref('Radio','价签主板与天线','21614b',pcb)
+    ref('RF','天线铜箔','ddab55',join([box(-32.16,-31.67,10.9,31.8,4.52,4.58),box(-32,-27.9,10.9,11.35,4.52,4.58)]))
+    ref('Flex','屏幕柔性排线','c68a38',join([box(19.2,32.36,14,29.1,4.54,4.74),box(31.94,32.36,14,29.1,2.65,4.70)]))
+    ref('Header','价签供电插座','eee7d4',box(-27.55,-22.4,29.45,35.1,4.52,9.7))
+    ic=[box(-27.5,-20.2,14,25.6,4.52,6.12),box(-15.6,-10.75,15.9,20.8,4.52,5.67),
+        box(-4.1,1.6,29.6,35.65,4.52,8.5),box(-17.7,-13.2,8.9,12.2,4.52,5.6)]
+    ref('Chips','背面器件','273332',Part.makeCompound(ic))
+    ref('Pads','测试点','d7ab62',Part.makeCompound([Part.makeCylinder(.61,.08,V(-19.2+2.54*i,8,4.52)) for i in range(6)]))
+    xa=USB_EDGE; xb=xa+PCB_L
+    # Include the exposed ears and recessed pad bank seen in the ZX-056 photo.
+    top=37.2+USB_DROP-TOP
+    zlo,zhi=USB_Z-HALF,USB_Z+HALF
+    board=box(xa,xb,top-PCB_T,top,zlo,zhi)
+    board=board.cut(box(xb-1.42,xb+.2,top-PCB_T-.2,top+.2,zlo+2.05,zhi-2.05))
+    ref('Charger','ZX-056 充电板 · 含板尾双耳','14488c',board)
+    p=port(xa-USB_NOSE,xa+5.75,USB_H,USB_W,1.5)
+    p=p.cut(port(xa-USB_NOSE-.2,xa+3.8,2.65,8.4,1.19))
+    ref('Port','Type-C 插座','c5c7ca',p)
+    ref('USBPin','接口绝缘舌','252b33',box(xa-.68,xa+3.35,37.0,37.4,USB_Z-3.23,USB_Z+3.23))
+    ref('ChipsTC','充电及保护芯片','242835',Part.makeCompound([box(-30.4,-25.5,37.1,38.95,19.,23.),box(-20,-16.8,37.65,38.95,23.4,27.6),box(-20,-16.8,37.65,38.95,15.5,18.75)]))
+    pads=[box(xb-4.23,xb-1.95,top-PCB_T-.06,top-PCB_T,i-1.14,i+1.14)
+          for i in [zlo+1.57,zlo+4.86,zhi-4.86,zhi-1.57]]
+    pads.extend(box(xa+.35,xa+2.76,top-PCB_T-.06,top-PCB_T,i-1.05,i+1.05)
+                for i in [zlo+1.5,zhi-1.5])
+    ref('PadsTC','充电板焊盘','b9babb',Part.makeCompound(pads))
+    for name,(label,color,item) in parts.items():
+        if name in ['Glass','Paper','Radio','RF','Flex','Header','Chips','Pads']:
+            item.translate(V(0,MY-21.5,0))
+        elif name!='Port':
+            dx=(xa+40.35) if name=='ChipsTC' else 0.
+            dz=(USB_Z-21.6) if name=='ChipsTC' else 0.
+            item.translate(V(dx,USB_Y-37.2+((top-PCB_T-38.95) if name=="ChipsTC" else 0),dz))
+            on_roof(item)
+    # Weld tabs face the lid. The spring below is shown compressed.
+    for s in (-1,1):
+        a=nearbox(A-.3,A,CY-5.1,CY+5.1,CZ-PLATE_H/2,CZ+PLATE_H/2,s)
+        t=nearbox(A-.3,A,CY-1.3,CY+1.3,CZ+PLATE_H/2-.2,CZ+PLATE_H/2+5.8,s)
+        ref('Flat' if s>0 else 'SpringBase','正极触片' if s>0 else '负极底片','b1b8b6',join([a,t]))
+    end=A-2.2
+    ref('Button','正极凸点','bbc1c0',Part.makeCylinder(2.9,1.9,V(end,CY,CZ),V(1,0,0)))
+    ref('Battery','18650 电池 · 65 mm','215cab',Part.makeCylinder(9.2,65,V(end-65,CY,CZ),V(1,0,0)))
+    L=SPAN-2.5-65
+    hel=Part.makeHelix((L-.54)/4.,L-.54,2.55)
+    w=Part.Wire([Part.makeCircle(.27,V(2.55,0,0),V(0,1,(L-.54)/4./(2*math.pi*2.55)))])
+    sp=Part.Wire(hel.Edges).makePipeShell([w],True,True)
+    sp.rotate(V(),V(0,1,0),90);sp.translate(V(-A+.57,CY,CZ))
+    ref('Spring','负极弹簧 · 压缩示意','bac0c2',sp)
+    return parts
+
+def coupons(main,lid):
+    frame=main.common(box(-40,40,-2,42,-1.,5.6))
+    # The short roof segment is printed in the same orientation as the original.
+    # The charger sits only in the body. Test with the release liner still on.
+    blade=box(-40,-2.3,24.05,46,7.6,Z+TL+1.)
+    cutoff=main.common(blade)
+    zz=CZ-PLATE_H/2-2.
+    b=[box(-36.6,36.6,CY-11.65,CY-9.65,zz,zz+2.6)]
+    for s in (-1,1):
+        b+=[nearbox(34.93,37.8,CY-10.2,CY-5.9,zz,zz+1.9,s),
+            main.common(nearbox(34.,40.,CY-7.25,CY+7.25,zz,CZ+PLATE_H/2+.52,s))]
+    rim_check=main.common(box(-40,40,-1,46,Z-6.4,Z+.1))
+    return [('Tag',frame),('Contacts',join(b)),('USB',cutoff),('RimTest',rim_check)]
+def laid(p,flip=False):
+    c=p.copy()
+    if flip:c.rotate(V(),V(1,0,0),180)
+    bb=c.optimalBoundingBox(False)
+    c.translate(V(-(bb.XMin+bb.XMax)/2.,-(bb.YMin+bb.YMax)/2.,-bb.ZMin))
+    return c
+def make_mesh(p):
+    return MeshPart.meshFromShape(Shape=p,LinearDeflection=0.025,AngularDeflection=0.095,Relative=False)
+def export_plate(file,objs):
+    # Plain 3MF Core, separate objects on one 256 mm plate. No baked-in filament or machine profile.
+    ct='<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'
+    rel='<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'
+    data=['<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="zh-CN" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>']
+    build=[]
+    for i,(name,m,xc,yc) in enumerate(objs,1):
+        points,faces=m.Topology
+        data.append('<object id="%d" type="model" name="%s"><mesh><vertices>'%(i,escape(name)))
+        data.extend('<vertex x="%.6f" y="%.6f" z="%.6f"/>'%(v.x,v.y,v.z) for v in points)
+        data.append('</vertices><triangles>')
+        data.extend('<triangle v1="%d" v2="%d" v3="%d"/>'%tuple(f) for f in faces)
+        data.append('</triangles></mesh></object>')
+        build.append('<item objectid="%d" transform="1 0 0 0 1 0 0 0 1 %g %g 0"/>'%(i,xc,yc))
+    data.extend(['</resources><build>']+build+['</build></model>'])
+    with zipfile.ZipFile(str(file),'w',zipfile.ZIP_DEFLATED) as f:
+        f.writestr('[Content_Types].xml',ct)
+        f.writestr('_rels/.rels',rel)
+        f.writestr('3D/3dmodel.model',''.join(data))
+def as_world(p):
+    q=p.copy(); a=math.radians(45-TILT/2)
+    q.rotate(V(),V(0,math.cos(a),math.sin(a)),180)
+    q.translate(V(0,0,-base_y(0)*math.cos(math.radians(TILT))))
+    return q
+def approach(q,dx,dd,angle):
+    si=K*C
+    axis=V(USB_EDGE,USB_Y+(USB_DROP-1.45)*C,USB_Z-(USB_DROP-1.45)*si)
+    a=q.copy()
+    a.rotate(axis,V(0,si,C),-angle)
+    a.translate(V(dx,-dd*C,dd*si))
+    return a
+def verify(main,lid,parts):
+    for p in [main,lid]:assert p.isValid() and len(p.Solids)==1
+    body=as_world(main)
+    foot=Part.makeCompound([f for f in body.Faces if f.CenterOfMass.z<.001 and f.optimalBoundingBox(False).ZLength<.001])
+    assert foot.Area>2000 and foot.optimalBoundingBox(False).ZLength<.001
+    assert abs(body.optimalBoundingBox(False).ZMin)<.001 and as_world(lid).optimalBoundingBox(False).ZMin>=0
+    front=min(body.Faces,key=lambda f:f.CenterOfMass.y if f.Area>360 else 1e6)
+    normal=front.normalAt(0,0)
+    assert abs(math.degrees(math.asin(normal.z))-TILT)<.001
+    log('Body width / inner aperture / port',W,WIN_X,WIN_Y,USB_W+2*USB_GAP,USB_H+2*USB_GAP)
+    log('Base area, face normal, dimensions',foot.Area,normal,as_world(Part.makeCompound([main,lid])).optimalBoundingBox(False))
+    # The tag travels nearly horizontally. Its lower edge clears both anti-roll lips,
+    # then drops behind them. These envelopes include the thick top parts.
+    def sweep(x1,x2,z1,z2,lo,hi):
+        return prism(x1,x2,[(z1,lo+K*z1),(z1,hi+K*z1),(z2,hi+K*z2),(z2,lo+K*z2)])
+    probes={
+        'tag approach':sweep(-32.68,32.68,14.8,38,3.56,34.26),
+        'tag under fence':sweep(-32.68,32.68,6,12.8,2.10,32.70),
+        'tag':box(-32.68,32.68,MY-14.9,MY+14.9,2.12,5.1),
+        'tag electronics':box(-32.68,32.68,5.2,MY+14.9,5.1,11.95),
+        'battery':Part.makeCylinder(9.4,65.3,V(A-2.2-65.3,CY,CZ),V(1,0,0)),
+        'compressed battery slide':sweep(A-2.2-65.3-1.9,A-2.2-1.9,CZ,Z+2,FLOOR+.18,FLOOR+19.44),
+        'regulator':sweep(4,28,12.2,29.9,25.65,34.23)}
+    for s in (-1,1):
+        probes['plate '+str(s)]=nearbox(A-.45,A-.1,CY-5.20,CY+5.20,CZ-PLATE_H/2+.05,Z+1,s)
+    # Keep the far end slightly below the roof until the USB tongue enters the hole.
+    # This includes the tape, the PCB, and the socket at several positions.
+    plug=port(USB_EDGE-USB_NOSE,USB_EDGE+5.75,USB_H,USB_W,1.5)
+    board=section(USB_EDGE,END,[(-HALF,0),(HALF,0),(HALF,TOP+PCB_T),(-HALF,TOP+PCB_T)])
+    for i,(dx,dd,deg) in enumerate([(6.30,.12,3.6),(2.4,.12,3.6),(0.,.12,3.6),(0.,.12,1.8),(0.,.12,0.)]):
+        probes['pcb pose '+str(i)]=approach(board,dx,dd,deg)
+        probes['plug pose '+str(i)]=approach(plug,dx,dd,deg)
+    # Intentional local overlap is allowed ONLY on the four elastic pressure lands.
+    meet=main.common(lid)
+    allowed=Part.makeCompound(friction())
+    assert meet.cut(allowed).Volume<1e-6
+    if PRESS>0.0001:
+        assert len(meet.Solids)==4 and all(s.BoundBox.XLength<=PRESS+.00001 for s in meet.Solids)
+    log('Press fit: contacts / nominal squeeze per side / common volume',len(meet.Solids),PRESS,meet.Volume)
+    log('End stop to tail / vertical guide',board_stop().distToShape(parts['Charger'][2])[0],VERT_GAP)
+    # Check one closed rim and a continuous planar floor on the inside.
+    rimface=[f for f in lid.Faces if abs(f.BoundBox.ZMin-(Z-RIM_H))<1e-5 and abs(f.BoundBox.ZMax-(Z-RIM_H))<1e-5]
+    assert len(rimface)==1 and len(rimface[0].Wires)==2 and all(w.isClosed() for w in rimface[0].Wires)
+    floorface=[f for f in lid.Faces if abs(f.BoundBox.ZMin-Z)<1e-5 and abs(f.BoundBox.ZMax-Z)<1e-5 and f.Area>1200]
+    assert len(floorface)==1 and len(floorface[0].Wires)==1
+    assert abs(lid.optimalBoundingBox(False).ZLength-(TL+RIM_H))<1e-5
+    log('Lid plate / rise / wall / floor area',TL,RIM_H,RIM_T,floorface[0].Area)
+    assert lid.distToShape(probes['battery'])[0]>.10
+    items={}
+    for n,p in probes.items(): items[n]=round(main.common(p).Volume,6)
+    for n,(l,c,p) in parts.items():
+        items['base '+n]=round(main.common(p).Volume,6)
+        items['cover '+n]=round(lid.common(p).Volume,6)
+    glue=section(USB_EDGE,END,[(-HALF,0),(HALF,0),(HALF,TOP),(-HALF,TOP)])
+    items['adhesive']=round(main.common(glue).Volume,6)
+    items['lid / adhesive']=round(lid.common(glue).Volume,6)
+    log('PCB: edge / tape / step; min board gaps to housing and lid', EDGE_PLAY,TAPE,RIM_H,
+        main.distToShape(parts['Charger'][2])[0],lid.distToShape(parts['Charger'][2])[0])
+    log('Interferences (mm^3)',{n:v for n,v in items.items() if v})
+    if any(abs(v)>.001 for v in items.values()):raise ValueError('Check interference: '+str({n:v for n,v in items.items() if v}))
+def print_files(main,lid):
+    jobs=[('Print',[('01_Body',main),('02_Lid',lid)],[(128,97),(128,157)],'Press_A1.3mf'),
+          ('Check',coupons(main,lid),[(83,102),(83,148),(154,102),(166,148)],'Fit.3mf')]
+    meshes={}
+    for folder,parts,coords,filename in jobs:
+        pack=[]
+        for (name,p),(x,y) in zip(parts,coords):
+            assert p.isValid() and len(p.Solids)==1,(name,len(p.Solids))
+            m=make_mesh(laid(p,name=='02_Lid'))
+            log(name, 'mm^3',round(p.Volume,1),'facets',m.CountFacets, 'solid',m.isSolid(),'nonmanifold',m.hasNonManifolds())
+            if not m.isSolid() or m.hasNonManifolds():raise ValueError('Mesh error: '+name)
+            meshes[name]=m
+            m.write(str(root/folder/(name+'.stl')))
+            if name=='01_Body':
+                export_plate(root/'Print'/'Body_only.3mf',[(name,m,128,128)])
+            if name=='02_Lid':
+                export_plate(root/'Print'/'Lid_only.3mf',[(name,m,128,128)])
+            pack.append((name,m,x,y))
+        export_plate(root/folder/filename,pack)
+        if folder=='Check':
+            export_plate(root/folder/'RimTest.3mf',[('RimTest',pack[-1][1],128,128)])
+    # 同一块正式后盖用来试配全部档位。
+    export_plate(root/'Check'/'Try_A1.3mf', [
+        ('02_Lid',meshes['02_Lid'],104,155), ('RimTest',meshes['RimTest'],104,102),
+        ('USB',meshes['USB'],176,106)])
+    if EXPORT_ADJUST:
+        folder=root/'Adjust'
+        folder.mkdir(exist_ok=True)
+        for suffix,fit in [('Light',0.00),('Firm',0.10)]:
+            body=make_base(fit)
+            meet=body.common(lid)
+            assert meet.Volume<1e-5 if fit==0 else len(meet.Solids)==4
+            assert meet.cut(Part.makeCompound(friction(fit))).Volume<1e-6
+            frame=body.common(box(-40,40,-1,46,Z-6.4,Z+.1))
+            for prefix,part in [('Body',body),('RimTest',frame)]:
+                name=prefix+'_'+suffix
+                assert part.isValid() and len(part.Solids)==1
+                mesh=make_mesh(laid(part))
+                assert mesh.isSolid() and not mesh.hasNonManifolds()
+                export_plate(folder/(name+'.3mf'), [(name,mesh,128,128)])
+    laid(main).exportStep(str(root/'CAD'/'Body_only.step'))
+    laid(lid,True).exportStep(str(root/'CAD'/'Lid_only.step'))
+    Part.makeCompound([as_world(main),as_world(lid)]).exportStep(str(root/'CAD'/'HM213_Press.step'))
+
+def clock_digits():
+    # Optional seven-segment mockup, only in the reference group.
+    segments={'1':'bc','0':'abcdef','2':'abdeg','8':'abcdefg'}
+    bits=[]
+    def shape(u,v,vertical=False):
+        p=[(-3,0),(-2.26,.74),(2.26,.74),(3,0),(2.26,-.74),(-2.26,-.74)]
+        if vertical: p=[(-y,x) for x,y in p]
+        pt=[V(-(u+x),MY+v+y,2.15) for x,y in p]
+        bits.append(Part.Face(Part.makePolygon(pt+[pt[0]])).extrude(V(0,0,.048)))
+    for number,x in zip('1028',[-16.9,-6.6,6.6,16.9]):
+        for k in segments[number]:
+            u,v,d={'a':(0,7,0),'b':(3.5,3.5,1),'c':(3.5,-3.5,1),'d':(0,-7,0),'e':(-3.5,-3.5,1),'f':(-3.5,3.5,1),'g':(0,0,0)}[k]
+            shape(x+u,v,d)
+    for off in [-2.7,2.7]:bits.append(Part.makeCylinder(.94,.048,V(0,MY+off,2.15)))
+    return Part.makeCompound(bits)
+def build_doc(main,lid,parts):
+    doc=App.newDocument('HM213')
+    doc.License='MIT'
+    doc.LicenseURL='https://opensource.org/license/mit/'
+    doc.Label='HM213  ·  直边浅窗 · 免胶压入式后盖'
+    printed=doc.addObject('App::DocumentObjectGroup','PrintParts')
+    printed.Label='01  外壳 · 打印这两件'
+    ref=doc.addObject('App::DocumentObjectGroup','Hardware')
+    ref.Label='02  元件示意 · 不打印'
+    def add(gr,key,label,tint,p):
+        q=doc.addObject('Part::Feature',key)
+        q.Label=label
+        q.Shape=as_world(p)
+        gr.addObject(q)
+        if App.GuiUp:
+            obj=q.ViewObject
+            obj.ShapeColor=tuple(int(tint[i:i+2],16)/255. for i in [0,2,4])
+            obj.DisplayMode='Shaded'
+            obj.Deviation=0.12
+            obj.AngularDeflection=8.
+        return q
+    a=add(printed,'Housing','01  主壳 · 四处压紧面与板尾止挡','e3dcca',main)
+    b=add(printed,'RearCover','02  后盖 · 一圈 3 mm 围边','54736d',lid)
+    for n,(l,c,p) in parts.items():add(ref,n,l,c,p)
+    add(ref,'TimePreview','显示示意 · 10 时 28 分','1a2524',clock_digits())
+    for key,value in [('FaceThickness',F),('USBCutWidth',USB_W+2*USB_GAP),('USBCutHeight',USB_H+2*USB_GAP),('USBInsetWall',USB_WALL),('TagWidth',TAG_X),('TagHeight',TAG_Y),('WindowWidth',WIN_X),('WindowHeight',WIN_Y),('PlateSlot',SLOT_X),('PlateSpan',SPAN),('BoardWidth',PCB_W),('BoardLength',PCB_L),('BoardThickness',PCB_T),('EdgeGap',EDGE_PLAY),('TapeThickness',TAPE),('TailGap',END_GAP),('VerticalClearance',VERT_GAP)]:
+        a.addProperty('App::PropertyLength',key,'Design','参考尺寸，修改 HM213_Press.FCMacro 顶部参数后重建')
+        setattr(a,key,value);a.setEditorMode(key,1)
+    for key,value in [('RimHeight',RIM_H),('RimThickness',RIM_T),('BackThickness',TL),('RimOuterWidth',RIM_W),('RimOuterDepth',RIM_D)]:
+        b.addProperty('App::PropertyLength',key,'Design')
+        setattr(b,key,value);b.setEditorMode(key,1)
+    a.addProperty('App::PropertyFloat','PressPerSide','Design','单侧过盈 mm')
+    a.PressPerSide=PRESS;a.setEditorMode('PressPerSide',1)
+    a.addProperty('App::PropertyAngle','Tilt','Design')
+    a.Tilt=TILT;a.setEditorMode('Tilt',1)
+    doc.recompute()
+    if App.GuiUp:
+        import FreeCADGui as Gui
+        Gui.updateGui()
+        view=Gui.activeDocument().activeView()
+        view.setCameraOrientation(App.Rotation(V(0,0,1),26).multiply(App.Rotation(V(1,0,0),69)))
+        view.fitAll()
+        Gui.updateGui()
+    doc.saveAs(str(root/'CAD'/'HM213_Press.FCStd'))
+    return doc
+def standalone(lid):
+    d=App.newDocument('HM213_Lid')
+    d.License='MIT'
+    d.LicenseURL='https://opensource.org/license/mit/'
+    d.Label='HM213  ·  后盖内侧'
+    o=d.addObject('Part::Feature','Lid')
+    o.Label='封闭平底 2 mm  ·  围边高 3 mm'
+    o.Shape=laid(lid,True)
+    for k,v in [('RimHeight',RIM_H),('RimThickness',RIM_T),('BackThickness',TL)]:
+        o.addProperty('App::PropertyLength',k,'Design')
+        setattr(o,k,v);o.setEditorMode(k,1)
+    if App.GuiUp:
+        import FreeCADGui as Gui
+        o.ViewObject.ShapeColor=(.40,.55,.51)
+        o.ViewObject.DisplayMode='Shaded'
+        o.ViewObject.Deviation=.10
+        d.recompute()
+        Gui.updateGui()
+        v=Gui.activeDocument().activeView()
+        v.setCameraOrientation(App.Rotation(V(0,0,1),16).multiply(App.Rotation(V(1,0,0),40)))
+        v.fitAll()
+        Gui.updateGui()
+    d.recompute()
+    d.saveAs(str(root/'CAD'/'Lid_only.FCStd'))
+    App.closeDocument(d.Name)
+def run_build():
+    main,lid=make_base(),make_lid()
+    parts=mockups()
+    verify(main,lid,parts)
+    print_files(main,lid)
+    standalone(lid)
+    doc=build_doc(main,lid,parts)
+    log('完成。输出目录',str(root))
+    return doc
+if not globals().get('DEFINITIONS_ONLY',False):
+    result_doc=run_build()

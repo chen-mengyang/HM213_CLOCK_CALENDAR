@@ -1,0 +1,14 @@
+# FreeCAD backup files
+*.FCStd[0-9]*
+*.FCBak
+*.FCStd.bak
+*.FCStd.lock
+
+# Local slicer and workstation output
+*.gcode
+*.gcode.3mf
+.DS_Store
+Thumbs.db
+desktop.ini
+__pycache__/
+*.pyc
