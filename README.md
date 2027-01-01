@@ -1,12 +1,15 @@
 # HM213 CLOCK CALENDAR · 盒马墨水屏时钟日历
 
+> [!WARNING]
+> **2.13 英寸 Flash 版尚未上板测试。** 已完成离线打包和仿真，尚未在实机上验证 Flash 写入、断电重启、手机微信扫码校时和分钟局刷。请勿将本版视为已验证的烧录版本。
+
 用盒马 2.13 英寸拆机电子价签做一台桌面时钟日历。外壳只需打印主壳和后盖两件。屏幕后仰 12°，右侧留有 Type-C 口，背面可以开盖更换 18650 电池。
 
 [打印与装配教程](docs/README.md) · [固件构建与微信校时](firmware/README.md) · [下载整套文件](https://github.com/chen-mengyang/HM213_CLOCK_CALENDAR/archive/refs/heads/main.zip) · [查看 FreeCAD 模型](enclosure/CAD/HM213_Press.FCStd)
 
 ![时钟日历外壳正面与 Type-C 侧孔效果图](docs/images/Preview.png)
 
-**当前进度**　外壳已完成 CAD 装配检查，尚未实物试印。六触点样板已在 RAM 中验证自动命名、蓝牙校时和电压读取，差分局刷仍需实屏确认。仓库提供固件源码和[第二槽镜像打包工具](firmware/README.md#第二槽镜像)，不分发原厂固件、个人微信预览码或预编译镜像。
+**当前进度**　外壳已完成 CAD 装配检查，尚未实物试印。六触点样板在 RAM 试跑时已验证自动命名、电脑蓝牙校时和电压读取。仓库提供固件源码和[第二槽镜像打包工具](firmware/README.md#第二槽镜像)，不分发原厂固件、个人微信预览码或预编译镜像。
 
 | 固件开机页 | 校时后 |
 | --- | --- |
