@@ -151,9 +151,6 @@ def main():
         print(suffix)
         return
     name = "HM213-" + suffix
-    if (wechat_qr and wechat_qr.parent.parent.name == ".cache"
-            and wechat_qr.parent.name.upper() != name):
-        parser.error("The preview belongs to another device. Generate one with -Device " + name)
     sample = root / "projects/target_apps/ble_examples/ble_app_peripheral"
     sdk = root / "sdk"
     uv = sample / "Keil_5"
