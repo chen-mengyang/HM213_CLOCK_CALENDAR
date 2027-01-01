@@ -2,11 +2,17 @@
 
 用盒马 2.13 英寸拆机电子价签做一台桌面时钟日历。外壳只需打印主壳和后盖两件。屏幕后仰 12°，右侧留有 Type-C 口，背面可以开盖更换 18650 电池。
 
-[打印与装配教程](docs/README.md) · [下载整套文件](https://github.com/chen-mengyang/HM213_CLOCK_CALENDAR/archive/refs/heads/main.zip) · [查看 FreeCAD 模型](enclosure/CAD/HM213_Press.FCStd)
+[打印与装配教程](docs/README.md) · [固件构建与微信校时](firmware/README.md) · [下载整套文件](https://github.com/chen-mengyang/HM213_CLOCK_CALENDAR/archive/refs/heads/main.zip) · [查看 FreeCAD 模型](enclosure/CAD/HM213_Press.FCStd)
 
 ![时钟日历外壳正面与 Type-C 侧孔效果图](docs/images/Preview.png)
 
-**当前进度**　外壳已完成 CAD 装配检查，尚未实物试印。图中的时钟和日期仅为显示效果示意，程序源码和可烧录固件尚未发布。
+**当前进度**　外壳已完成 CAD 装配检查，尚未实物试印。2.13 英寸时钟固件已交叉编译并通过软件仿真，仍需验证实物屏幕和手机蓝牙。仓库提供 RAM 测试版源码，没有发布 Flash 烧录镜像。
+
+| 固件开机页 | 校时后 |
+| --- | --- |
+| ![扫标签选择一台设备](firmware/assets/pair.png) | ![24 小时时钟和农历](firmware/assets/clock.png) |
+
+以上两张图由固件绘制，使用模拟时间和传感器数据。与 4.2 英寸 HM42 共用微信小程序，选中设备后手动校时。小程序内可扫开机页的二维码筛选蓝牙名称。
 
 ## 从哪里开始
 
@@ -16,6 +22,7 @@
 | 已有后盖，只打印主壳 | [标准主壳](enclosure/Print/Body_only.3mf) · [调整松紧](enclosure/README.md) |
 | 一次打印主壳和后盖 | [双件盘](enclosure/Print/Press_A1.3mf) · [主壳 STL](enclosure/Print/01_Body.stl) · [后盖 STL](enclosure/Print/02_Lid.stl) |
 | 对照实物核对尺寸 | [PDF 图解](docs/Guide.pdf)，第 3 页含 1∶1 轮廓和 40 mm 标尺 |
+| 构建 2.13 英寸时钟，选择微信校时目标 | [固件和测试步骤](firmware/README.md) · [支持的屏幕与协议](firmware/RESEARCH.md) |
 
 3MF 只含几何模型和摆放方向，需要在切片软件里选择打印机和耗材。充电板和弹簧片有不同规格，请先核对尺寸，通电前阅读[供电注意事项](docs/README.md#供电注意事项)。
 
@@ -24,9 +31,9 @@
 | 目录 | 内容 |
 | --- | --- |
 | [enclosure/](enclosure/) | 机械外壳，含 FreeCAD 源文件、建模宏、STEP、STL、3MF 和试配件 |
-| [firmware/](firmware/) | 时钟日历程序目录，预留给后续源码和构建说明 |
+| [firmware/](firmware/) | DA14585 时钟固件、显示驱动、构建脚本、协议调研和仿真测试 |
 | [docs/](docs/) | 物料清单、试配方法、装配步骤、换电池说明和图片 |
 
 ## 许可证
 
-本项目的外壳设计、FreeCAD 建模宏、原创图片和教程采用 [MIT 许可证](LICENSE)。外部链接指向的资料遵循各自的许可条款。
+本项目的外壳设计、FreeCAD 建模宏、原创固件代码、原创图片和教程采用 [MIT 许可证](LICENSE)。固件使用的字体子集按 [SIL OFL 1.1](firmware/assets/OFL.txt) 分发。外部资料和 SDK 遵循各自的许可条款。

@@ -1,0 +1,152 @@
+#include "display.h"
+#include <string.h>
+#include "glyphs.inc"
+#include "label.inc"
+
+uint8_t frame[FRAME_BYTES];
+
+// Right-hand antenna. Native RAM is 104 columns, 212 rows, MSB first.
+static void ink(int x, int y) {
+    if ((unsigned)x<212 && (unsigned)y<104)
+        frame[(211-x)*13+(y>>3)] &= ~(0x80 >> (y&7));
+}
+static void bar(int x, int y, int w, int h) {
+    for (int i=0; i<h; i++) for (int j=0; j<w; j++) ink(x+j,y+i);
+}
+static void glyph(int x, int y, const uint8_t *data, int w, int h) {
+    for (int i=0; i<h; i++) {
+        for (int j=0; j<w; j++) if (data[j>>3] & (0x80>>(j&7))) ink(x+j,y+i);
+        data += (w+7)/8;
+    }
+}
+
+// The only UTF-8 characters used are ASCII, degree sign and CJK.
+static int label(int x, int y, const char *text) {
+    while (*text) {
+        const uint8_t *p = (const uint8_t *)text;
+        unsigned cp = *p++;
+        if (cp >= 224) {
+            cp = ((cp&15)<<12) | ((p[0]&63)<<6) | (p[1]&63);
+            p += 2;
+        } else if (cp >= 192) cp = ((cp&31)<<6) | (*p++ & 63);
+        text = (const char *)p;
+        unsigned i = 0;
+        while (i < sizeof codes/sizeof *codes && codes[i] != cp) i++;
+        if (i == sizeof codes/sizeof *codes) continue;
+        glyph(x,y,small[i],16,16);
+        x += widths[i];
+    }
+    return x;
+}
+static int decimal(int x, int y, unsigned v, unsigned min_width) {
+    char s[6];
+    unsigned i=sizeof s-1;
+    s[i]=0;
+    do { s[--i] = '0' + v%10; v/=10; } while (i && (v || sizeof s-1-i < min_width));
+    return label(x,y,s+i);
+}
+static void battery(unsigned mv) {
+    // Display rail voltage as bars, never a Li-ion state-of-charge percentage.
+    bar(182,3,24,2); bar(182,14,24,2);
+    bar(182,4,2,10); bar(204,4,2,10); bar(206,7,3,5);
+    if (!mv) { bar(189,9,10,1); return; }
+    int n = (mv>=2400) + (mv>=2600) + (mv>=2800) + (mv>=2950);
+    for (int i=0; i<n; i++) bar(186+5*i,6,3,7);
+}
+static void header(const Calendar *d, unsigned mv) {
+    static const char *const weeks[] = {"日","一","二","三","四","五","六"};
+    int x=decimal(4,1,d->year,4);
+    x=label(x,1,"-");
+    x=decimal(x,1,d->month,2);
+    x=label(x,1,"-");
+    decimal(x,1,d->day,2);
+    label(label(119,1,"星期"),1,weeks[d->weekday]);
+    battery(mv);
+}
+static void lunar(const Calendar *d) {
+    static const char *const months[] = {
+        "正","二","三","四","五","六","七","八","九","十","冬","腊"
+    };
+    static const char *const units[] = {"十","一","二","三","四","五","六","七","八","九"};
+    unsigned n=d->lunar_day;
+    int x=3;
+    if (d->leap) x=label(x,87,"闰");
+    x=label(x,87,months[d->lunar_month-1]);
+    x=label(x,87,"月");
+    x=label(x,87,n<=10 ? "初" : n<20 ? "十" : n==20 ? "二" : n<30 ? "廿" : "三");
+    label(x,87,units[n%10]);
+}
+static const char *term_name(unsigned term) {
+    static const char *const terms[] = {
+        "小寒","大寒","立春","雨水","惊蛰","春分","清明","谷雨",
+        "立夏","小满","芒种","夏至","小暑","大暑","立秋","处暑",
+        "白露","秋分","寒露","霜降","立冬","小雪","大雪","冬至"
+    };
+    return terms[term-1];
+}
+static const char *occasion(const Calendar *d) {
+    if (d->until_spring==1) return "除夕";
+    if (!d->leap) switch (d->lunar_month*100 + d->lunar_day) {
+        case 101: return "春节";
+        case 115: return "元宵节";
+        case 505: return "端午节";
+        case 707: return "七夕";
+        case 815: return "中秋节";
+        case 909: return "重阳节";
+        case 1208: return "腊八节";
+    }
+    if (d->term) return term_name(d->term);
+    switch (d->month*100 + d->day) {
+        case 101: return "元旦";
+        case 501: return "劳动节";
+        case 601: return "儿童节";
+        case 1001: return "国庆节";
+    }
+    return NULL;
+}
+static void footer(const Calendar *d, unsigned mv, int temp) {
+    lunar(d);
+    // A leap-month label and a two-digit countdown leave just 42 pixels.
+    int mid = d->leap ? 104 : 96;
+    if (temp>=-40 && temp<=85) {
+        bool short_unit = d->leap && temp<=-10;
+        int x = mid - (temp<0 ? 4 : 0) - (temp<=-10 || temp>=10 ? 18 : 13)
+                    + (short_unit ? 5 : 0);
+        if (temp<0) { x=label(x,87,"-"); temp=-temp; }
+        label(decimal(x,87,temp,1),87,short_unit ? "°" : "°C");
+    } else if (mv && mv<=3600) {
+        unsigned scale = d->leap ? 10 : 100;
+        unsigned value = (mv*scale+500)/1000;
+        int x=label(decimal(mid-(d->leap ? 17 : 22),87,value/scale,1),87,".");
+        label(decimal(x,87,value%scale,d->leap ? 1 : 2),87,"V");
+    } else label(94,87,"--");
+    const char *name=occasion(d);
+    if (name) label(209-16*(strlen(name)/3),87,name);
+    else {
+        bool spring = d->until_spring < 100;
+        unsigned days = spring ? d->until_spring : d->until_term;
+        int x=label(days<10?135:125,87,"距");
+        x=label(x,87,spring ? "春节" : term_name(d->next_term));
+        label(decimal(x,87,days,1),87,"天");
+    }
+}
+void draw_clock(const Calendar *d, unsigned mv, int temp) {
+    memset(frame,0xff,sizeof frame);
+    header(d,mv);
+    glyph(4,21,digits[d->hour/10],42,62);
+    glyph(51,21,digits[d->hour%10],42,62);
+    glyph(119,21,digits[d->minute/10],42,62);
+    glyph(166,21,digits[d->minute%10],42,62);
+    for (int y=-5; y<=5; y++) for (int x=-5; x<=5; x++) {
+        if (x*x+y*y <= 27) { ink(106+x,37+y); ink(106+x,67+y); }
+    }
+    footer(d,mv,temp);
+}
+void draw_start(const char *name) {
+    memset(frame,0xff,sizeof frame);
+    for (int y=0; y<21; ++y) for (int x=0; x<21; ++x)
+        if (qr[y] & (1u<<x)) bar(14+3*x,10+3*y,3,3);
+    label(102,20,"微信小程序");
+    label(102,45,"扫标签校时");
+    label(28,85,name);
+}

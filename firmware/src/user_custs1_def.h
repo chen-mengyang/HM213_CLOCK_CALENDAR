@@ -1,0 +1,6 @@
+#pragma once
+#include "attm_db_128.h"
+enum {
+    SERVICE, TIME_DECL, CLOCK_TIME, VOLTAGE_DECL, CLOCK_VOLTAGE,
+    CONTROL_DECL, CLOCK_CONTROL, CUSTS1_IDX_NB
+};

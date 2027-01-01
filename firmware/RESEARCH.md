@@ -1,0 +1,23 @@
+# 2.13 英寸盒马价签时钟项目对照
+
+检索范围包括 HMCLOCK、HM_CLOCK、DLG-CLOCK、盒马价签、HINK-E0213A41、DA14585、BLE 校时和原版的公开分支。下面列出与板型、通信、构建或界面直接相关的项目。结论针对可核对的代码版本。不同商家使用的固件可能有改动。
+
+| 项目 | 核对内容 | 与 HM213 的关系 |
+| --- | --- | --- |
+| [tpunix/HMCLOCK 中文原版](https://github.com/tpunix/HMCLOCK/tree/0d1a576da2365b7fc1efa0d9e4174b784282152a) | [支持的屏幕](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/Readme.MD)、[板型初始化](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/src/user_peripheral.c#L194-L199)、[手机端](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/weble/webApp.html)、[时钟记录](https://github.com/tpunix/HMCLOCK/blob/0d1a576da2365b7fc1efa0d9e4174b784282152a/src/user_custs1_impl.c) | A41/A55 黑白 212 × 104，五点和六点两种接线。沿用蓝牙校时所需的广播名、特征属性和数据格式。没有移植自写 Flash、升级和晶振校准功能。 |
+| [terenceang/HMCLOCK-EN](https://github.com/terenceang/HMCLOCK-EN) | [A41 排线和主板资料](https://github.com/terenceang/HMCLOCK-EN/blob/main/Hardware/HINK-E0213A41-FPC.md) | 对照排线和接线。只看屏幕型号不能确认主控、供电和固件。英文分支声明的 MIT 范围有限。 |
+| [zhuannn/HMCLOCK](https://github.com/zhuannn/HMCLOCK) | [月历绘制](https://github.com/zhuannn/HMCLOCK/blob/master/src/user_custs1_impl.c#L957-L1070)、[切换方式](https://github.com/zhuannn/HMCLOCK/blob/master/weble/webApp.html#L309-L333)、[按键与广播](https://github.com/zhuannn/HMCLOCK/blob/master/src/user_peripheral.c#L490-L529) | 有钟面和整月日历两页。其特征记录长度、切换命令和唤醒方式有差异。小程序不向未知设备发模式切换指令。 |
+| [kxn/HMCLOCK](https://github.com/kxn/HMCLOCK/blob/master/BUILD.md) | GNU Arm 工具链与 SDK 6.0.22.1401 | 可用来比较构建流程。本工程从 SDK 工程解析源文件列表，在输出目录生成配置。 |
+| [seriaTvT/DA14585-ESL-213](https://github.com/seriaTvT/DA14585-ESL-213) | A41、可定制表盘和 Web BLE | 可对照板型。通信协议独立，不能按 HMCLOCK 校时。 |
+| [solar2ain/ink-tag-da14585](https://github.com/solar2ain/ink-tag-da14585) | [支持设备](https://github.com/solar2ain/ink-tag/blob/main/docs/en/devices.md)，多型号日历和图片管理 | 另有配套管理端。不能仅凭 DA14585 判断 BLE 协议兼容。 |
+| [snowboys/DLG-CLOCK-Calendar](https://github.com/snowboys/DLG-CLOCK-Calendar) | 彩色价签、离线日历和校准 | 与本次单色表盘分开考虑。 |
+| [5Breeze/HMCLOCK_ESP32SERVER](https://github.com/5Breeze/HMCLOCK_ESP32SERVER) | 由 ESP32 作为授时端 | 本项目直接由微信发送本地时间，无需另装 Wi-Fi 主机。 |
+
+## 实现取舍
+
+- 固件和小程序可以独立构建。HM42 的日历、相册与回执机制继续保留在 4.2 英寸设备中。2.13 英寸选用大字时钟，日期、农历、节气和节日同屏显示。
+- 与 HM42 的构建方式一样，使用 DA14585、SDK 6.0.22.1401 和 GNU Arm。显示驱动按 [IL3897](https://cursedhardware.github.io/epd-driver-ic/IL3897.pdf) 和 [SSD1675B](https://cursedhardware.github.io/epd-driver-ic/SSD1675B.pdf) 的命令表和第 8 节设置扫描范围。屏幕使用自身预置波形。亮度、方向、温度读取和局部刷新仍待实物验证。
+- 这里的闰月和节气按[香港天文台公农历对照表](https://www.hko.gov.hk/tc/gts/time/conversion.htm)的民用日期处理。程序根据收到的年月日计算星期和农历，不依赖每日联网。
+- 原版 HMCLOCK 的上述版本未见整仓许可声明。此仓库只提供自己编写的实现、生成工具、日历数据、带独立授权的点阵字形和测试。没有打包原项目源码、固件、原始字库或厂商 SDK。
+
+[返回固件使用说明](README.md)

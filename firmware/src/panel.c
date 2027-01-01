@@ -1,0 +1,298 @@
+// HINK-E0213A41-FPC, monochrome. See IL3897 and SSD1675B data sheets
+// sections 7-9 (commands, gate addressing and power-on sequence).
+// Uses the glass manufacturer's OTP. No host waveform or OTP programming.
+#include "panel.h"
+#include "app_easy_timer.h"
+#include "gpio.h"
+#include <string.h>
+
+#if HM213_PADS == 6
+enum { BUSY_PIN = 0x20, RESET_PIN = 0x07, DC_PIN = 0x05,
+       CLOCK_PIN = 0x00, DATA_PIN = 0x06 };
+#elif HM213_PADS == 5
+enum { BUSY_PIN = 0x11, RESET_PIN = 0x10, DC_PIN = 0x07,
+       CLOCK_PIN = 0x01, DATA_PIN = 0x20 };
+#else
+#error "Select the confirmed PCB wiring with HM213_PADS=5 or HM213_PADS=6"
+#endif
+enum { CS_PIN = 0x21, POWER_PIN = 0x23 };
+#define PORT_OF(p) ((GPIO_PORT)((p) >> 4))
+#define BIT_OF(p)  ((GPIO_PIN)((p) & 15))
+#define CLAIM(p) RESERVE_GPIO(p, PORT_OF(p), BIT_OF(p), PID_GPIO)
+
+void panel_reserve(void)
+{
+    CLAIM(CS_PIN);
+    CLAIM(POWER_PIN);
+    CLAIM(BUSY_PIN);
+    CLAIM(RESET_PIN);
+    CLAIM(DC_PIN);
+    CLAIM(CLOCK_PIN);
+    CLAIM(DATA_PIN);
+}
+
+enum { ROWS = 212, STRIDE = 13, FRAME_BYTES = STRIDE * ROWS };
+// Shorter scans change the frame period even with factory waveforms.
+// Keep a broad band. Set to 212 for full-only operation on untested lots.
+#ifndef HM213_BAND_ROWS
+#define HM213_BAND_ROWS 160
+#endif
+#if HM213_BAND_ROWS < 16 || HM213_BAND_ROWS > 212
+#error "HM213_BAND_ROWS must be in [16,212]"
+#endif
+
+enum stage { OFF, POWER_UP, RESET_WAIT, INIT, SAMPLE, UPLOAD, DRIVE, DOWN };
+static struct {
+    enum stage stage;
+    const uint8_t *frame;
+    uint8_t last[FRAME_BYTES];
+    unsigned first, count, sent, attempts, bands;
+    int temperature;
+    bool seen_busy, ok, sampled;
+} job;
+
+static void set_pin(unsigned p, bool value)
+{
+    if (value) GPIO_SetActive(PORT_OF(p), BIT_OF(p));
+    else GPIO_SetInactive(PORT_OF(p), BIT_OF(p));
+}
+
+static void output(unsigned p, bool value)
+{
+    GPIO_ConfigurePin(PORT_OF(p), BIT_OF(p), OUTPUT, PID_GPIO, value);
+}
+
+// A wake between timers must preserve the panel rail and reset level. No
+// timer yields with CS asserted. Leave SWD and the Flash select untouched.
+void panel_pads(void)
+{
+    bool active = job.stage != OFF;
+    GPIO_ConfigurePin(PORT_OF(BUSY_PIN), BIT_OF(BUSY_PIN), INPUT_PULLDOWN,
+                      PID_GPIO, false);
+    output(CS_PIN, true);
+    output(RESET_PIN, active && job.stage != POWER_UP);
+    output(CLOCK_PIN, false);
+    output(DATA_PIN, false);
+    output(DC_PIN, false);
+    output(POWER_PIN, active);
+}
+
+static bool busy_pin(void)
+{
+    return GPIO_GetPinStatus(PORT_OF(BUSY_PIN), BIT_OF(BUSY_PIN));
+}
+
+// Only the selected data and clock bits are written. Interrupts stay on.
+static inline void shift_out(uint8_t byte)
+{
+    const unsigned clk = 1u << BIT_OF(CLOCK_PIN);
+    const unsigned din = 1u << BIT_OF(DATA_PIN);
+    for (unsigned mask = 128; mask; mask >>= 1) {
+        SetWord16(P0_RESET_DATA_REG, clk);
+#if HM213_PADS == 6
+        SetWord16((byte & mask) ? P0_SET_DATA_REG : P0_RESET_DATA_REG, din);
+#else
+        SetWord16((byte & mask) ? P2_SET_DATA_REG : P2_RESET_DATA_REG, din);
+#endif
+        SetWord16(P0_SET_DATA_REG, clk);
+    }
+}
+
+static void send_bytes(bool data, const uint8_t *src, unsigned length)
+{
+    set_pin(DC_PIN, data);
+    set_pin(CS_PIN, false);
+    while (length--) shift_out(*src++);
+    set_pin(CS_PIN, true);
+    set_pin(CLOCK_PIN, false);
+}
+
+static void command(uint8_t opcode)
+{
+    send_bytes(false, &opcode, 1);
+}
+
+#define WRITE_REG(reg, ...) do { \
+    const uint8_t payload[] = { __VA_ARGS__ }; \
+    command(reg); \
+    send_bytes(true, payload, sizeof payload); \
+} while (0)
+
+static void activate(uint8_t mode)
+{
+    WRITE_REG(0x22, mode);
+    command(0x20);
+}
+
+// SDI is bidirectional on these tags. Check with both weak pulls because
+// some lots leave it floating on unsupported reads. Only D15:D4 are valid.
+static unsigned read_sensor(GPIO_PUPD pull)
+{
+    unsigned word = 0;
+    set_pin(DC_PIN, false);
+    set_pin(CS_PIN, false);
+    shift_out(0x1b);
+    GPIO_ConfigurePin(PORT_OF(DATA_PIN), BIT_OF(DATA_PIN), pull, PID_GPIO, false);
+    set_pin(DC_PIN, true);
+    for (unsigned i = 0; i < 16; ++i) {
+        set_pin(CLOCK_PIN, false);
+        set_pin(CLOCK_PIN, true);
+        word = (word << 1) | GPIO_GetPinStatus(PORT_OF(DATA_PIN), BIT_OF(DATA_PIN));
+    }
+    set_pin(CS_PIN, true);
+    set_pin(CLOCK_PIN, false);
+    output(DATA_PIN, false);
+    return word >> 4;
+}
+
+static int sample_temperature(void)
+{
+    unsigned raw = read_sensor(INPUT_PULLDOWN);
+    if (raw != read_sensor(INPUT_PULLUP) || raw == 0xfff) return -128;
+    int sixteenths = (int)raw;
+    if (raw & 0x800) sixteenths -= 4096;
+    if (sixteenths < -25 * 16 || sixteenths > 50 * 16) return -128;
+    return (sixteenths + (sixteenths < 0 ? -8 : 8)) / 16;
+}
+
+static void setup(void)
+{
+    // IL3897 initial analog/digital controls per section 9.1. Both A41
+    // wirings use the same SPI commands. R2F is not a reliable part ID.
+    WRITE_REG(0x74, 0x54);
+    WRITE_REG(0x7e, 0x3b);
+    WRITE_REG(0x01, job.count - 1, 0, 0);
+    WRITE_REG(0x0f, job.first, 0);
+    WRITE_REG(0x11, 3);                 // increasing X, then increasing Y
+    WRITE_REG(0x44, 0, STRIDE - 1);
+    WRITE_REG(0x45, 0, 0, ROWS - 1, 0);
+    WRITE_REG(0x21, 0x40);              // force unused red RAM to zero
+    WRITE_REG(0x3c, 0x01);
+    WRITE_REG(0x18, 0x80);              // internal sensor where supported
+    activate(0xb1);                     // temperature + OTP, no display drive
+}
+
+static void finish(bool ok)
+{
+    set_pin(RESET_PIN, false);
+    set_pin(DC_PIN, false);
+    set_pin(DATA_PIN, false);
+    set_pin(POWER_PIN, false);
+    if (ok) {
+        memcpy(job.last, job.frame, FRAME_BYTES);
+        job.bands = job.count == ROWS ? 0 : job.bands + 1;
+    } else {
+        job.sampled = false;
+    }
+    job.frame = NULL;
+    job.ok = ok;
+    job.stage = OFF;
+}
+
+static void step(void);
+
+static bool schedule(enum stage stage, unsigned ticks)
+{
+    if (stage != job.stage) job.attempts = 0;
+    job.stage = stage;
+    if (app_easy_timer(ticks, step) != EASY_TIMER_INVALID_TIMER) return true;
+    finish(false);
+    return false;
+}
+
+static void step(void)
+{
+    if ((job.stage == RESET_WAIT || job.stage == INIT || job.stage == SAMPLE)
+        && busy_pin()) {
+        if (++job.attempts >= 100) finish(false);
+        else schedule(job.stage, 1);
+        return;
+    }
+    switch (job.stage) {
+    case POWER_UP:
+        set_pin(RESET_PIN, true);
+        schedule(RESET_WAIT, 2);
+        break;
+    case RESET_WAIT:
+        command(0x12);
+        schedule(INIT, 2);
+        break;
+    case INIT:
+        setup();
+        schedule(SAMPLE, 2);
+        break;
+    case SAMPLE:
+        job.temperature = sample_temperature();
+        job.sampled = true;
+        WRITE_REG(0x4e, 0);
+        WRITE_REG(0x4f, 0, 0);
+        command(0x24);
+        schedule(UPLOAD, 1);
+        break;
+    case UPLOAD: {
+        // Power cycling loses RAM. Refill all rows even during a shorter
+        // gate scan so a controller ignoring the gate limits still has a
+        // complete image. Yield to the BLE scheduler every 16 rows.
+        unsigned n = FRAME_BYTES - job.sent;
+        if (n > STRIDE * 16) n = STRIDE * 16;
+        send_bytes(true, job.frame + job.sent, n);
+        job.sent += n;
+        if (job.sent < FRAME_BYTES) {
+            schedule(UPLOAD, 1);
+        } else if (schedule(DRIVE, 1)) {
+            activate(0xc7);              // display with loaded OTP, HV off
+            job.seen_busy = busy_pin();
+        }
+        break;
+    }
+    case DRIVE: {
+        bool high = busy_pin();
+        job.seen_busy |= high;
+        if (!high && job.seen_busy) {
+            WRITE_REG(0x10, 1);
+            schedule(DOWN, 1);
+        } else if (++job.attempts >= (job.seen_busy ? 400u : 10u)) {
+            finish(false);
+        } else {
+            schedule(DRIVE, job.seen_busy ? 5 : 1);
+        }
+        break;
+    }
+    case DOWN:
+        finish(true);
+        break;
+    case OFF:
+        break;
+    }
+}
+
+bool panel_draw(const uint8_t *frame, bool full)
+{
+    if (!frame || panel_busy()) return false;
+    unsigned start = 0, end = ROWS;
+    if (!full && job.ok && job.bands < 8) {
+        while (start < ROWS && !memcmp(frame + start * STRIDE,
+                job.last + start * STRIDE, STRIDE)) ++start;
+        if (start == ROWS) return true;
+        while (end > start && !memcmp(frame + (end - 1) * STRIDE,
+                job.last + (end - 1) * STRIDE, STRIDE)) --end;
+        if (end - start < HM213_BAND_ROWS) {
+            unsigned pad = (HM213_BAND_ROWS - (end - start)) / 2;
+            start = start > pad ? start - pad : 0;
+            if (start + HM213_BAND_ROWS > ROWS) start = ROWS - HM213_BAND_ROWS;
+            end = start + HM213_BAND_ROWS;
+        }
+    }
+    job.first = start;
+    job.count = end - start;
+    job.frame = frame;
+    job.sent = 0;
+    job.ok = false;
+    if (!schedule(POWER_UP, 2)) return false;
+    panel_pads();
+    return true;
+}
+
+bool panel_busy(void) { return job.stage != OFF; }
+bool panel_ok(void) { return job.ok; }
+int panel_temperature(void) { return job.sampled ? job.temperature : -128; }

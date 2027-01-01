@@ -1,0 +1,7 @@
+/out/
+*.log
+*.map
+*.elf
+*.bin
+*.o
+__pycache__/
