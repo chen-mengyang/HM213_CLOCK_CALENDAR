@@ -4,6 +4,7 @@
 // is volatile, and does not change the factory rails, VCOM or gate timing.
 #include "panel.h"
 #include "app_easy_timer.h"
+#include "arch_api.h"
 #include "gpio.h"
 #include <string.h>
 
@@ -159,7 +160,8 @@ static int sample_temperature(void)
 // 0x33 is an empirical readback on A41 tags, not a universal ID command.
 // Test volatile memory only, while HV is off, before loading the factory
 // settings. A floating line or a truncated/mixed reply must fail closed.
-static unsigned probe_groups(GPIO_PUPD pull, unsigned seed)
+enum probe_result { PROBE_UNKNOWN, PROBE_70, PROBE_100, PROBE_70_REGS };
+static enum probe_result probe_groups(GPIO_PUPD pull, unsigned seed)
 {
     // Leave all five voltage tables zero in *both* layouts. Put the
     // signature only where both ICs store timing, never drive this pattern.
@@ -170,13 +172,24 @@ static unsigned probe_groups(GPIO_PUPD pull, unsigned seed)
     send_bytes(true, marker, sizeof marker);
     read_register(0x33, pull, reply, sizeof reply);
     unsigned offset = reply[50] == marker[50] ? 0 : 1;
-    if (memcmp(reply + offset, marker, 70)) return 0;
-    if (!memcmp(reply + offset + 70, marker + 70, 30)) return 10;
+    if (memcmp(reply + offset, marker, 70)) return PROBE_UNKNOWN;
+    if (!memcmp(reply + offset + 70, marker + 70, 30)) return PROBE_100;
+#if HM213_PADS == 6
+    // Before 0xb1 this six-pad panel returns the 70-byte LUT followed
+    // by six register values and repeated status bytes. Never write
+    // these values. Require both pulls to identify the same response.
+    static const uint8_t regs[] = {0x19, 0x41, 0xa8, 0x32, 0x30, 0x0a};
+    if (!offset && !memcmp(reply + 70, regs, sizeof regs)) {
+        for (unsigned i = 70 + sizeof regs; i < sizeof reply; ++i)
+            if (reply[i] != 0x21) return PROBE_UNKNOWN;
+        return PROBE_70_REGS;
+    }
+#endif
     uint8_t tail = reply[offset + 70];
-    if (tail != 0 && tail != 0xff) return 0;
+    if (tail != 0 && tail != 0xff) return PROBE_UNKNOWN;
     for (unsigned i = 71; i < 100; ++i)
-        if (reply[offset + i] != tail) return 0;
-    return 7;
+        if (reply[offset + i] != tail) return PROBE_UNKNOWN;
+    return PROBE_70;
 }
 
 static void differential_waveform(void)
@@ -199,9 +212,15 @@ static void setup(void)
     // wirings use the same SPI commands. R2F is not a reliable part ID.
     WRITE_REG(0x74, 0x54);
     WRITE_REG(0x7e, 0x3b);
+#if HM213_PADS == 6
+    // Same power-up sequence as the six-pad RAM readback build.
+    WRITE_REG(0x2b, 0x04, 0x63);
+    WRITE_REG(0x0c, 0x8b, 0x9c, 0x96, 0x0f);
+#endif
     if (job.partial && !job.probed) {
-        unsigned g = probe_groups(INPUT_PULLDOWN, 1);
-        if (g && probe_groups(INPUT_PULLUP, 5) == g) job.groups = g;
+        enum probe_result result = probe_groups(INPUT_PULLDOWN, 1);
+        if (result != PROBE_UNKNOWN && probe_groups(INPUT_PULLUP, 5) == result)
+            job.groups = result == PROBE_100 ? 10 : 7;
         job.probed = true;
     }
     job.partial = job.partial && job.groups;
@@ -211,7 +230,7 @@ static void setup(void)
     WRITE_REG(0x44, 0, STRIDE - 1);
     WRITE_REG(0x45, 0, 0, ROWS - 1, 0);
     WRITE_REG(0x21, job.partial ? 0x00 : 0x40);
-    WRITE_REG(0x3c, job.partial ? 0x80 : 0x01);
+    WRITE_REG(0x3c, job.partial ? 0x80 : (HM213_PADS == 6 ? 0x05 : 0x01));
     WRITE_REG(0x18, 0x80);              // internal sensor where supported
     activate(0xb1);                     // temperature + OTP, no display drive
 }
@@ -230,6 +249,9 @@ static void finish(bool ok)
     job.frame = NULL;
     job.ok = ok;
     job.stage = OFF;
+#if HM213_PADS == 6
+    arch_restore_sleep_mode();
+#endif
 }
 
 static void step(void);
@@ -292,7 +314,9 @@ static void step(void)
         } else if (job.sending_old) {
             begin_plane(false);
         } else if (schedule(DRIVE, 1)) {
-            activate(0xc7);              // use loaded LUT, then HV off
+            // Full paints reproduce the earlier six-pad sequence.
+            // Partial paints must keep the differential LUT in place.
+            activate(!job.partial && HM213_PADS == 6 ? 0xf7 : 0xc7);
             job.seen_busy = busy_pin();
         }
         break;
@@ -329,6 +353,10 @@ bool panel_draw(const uint8_t *frame, bool full)
 #endif
     job.frame = frame;
     job.ok = false;
+#if HM213_PADS == 6
+    // Pair with finish(), including timer failures and BUSY timeouts.
+    arch_force_active_mode();
+#endif
     if (!schedule(POWER_UP, 2)) return false;
     panel_pads();
     return true;

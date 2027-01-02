@@ -20,6 +20,9 @@ class Board:
 
     def __init__(self, path, width=70, dummy=False, tail=0, fault=None):
         flags = path.with_name("flags.rsp").read_text()
+        self.six = "HM213_PADS=6" in flags
+        self.awake = False
+        self.sleep_events = []
         if "HM213_PADS=6" in flags:
             self.busy, self.rst, self.dc, self.clk, self.din = 0x20, 7, 5, 0, 6
         else:
@@ -59,6 +62,10 @@ class Board:
                      "GPIO_GetPinStatus", "GPIO_ConfigurePin"):
             addr = self.sym[name] & ~1
             uc.hook_add(UC_HOOK_CODE, self.sdk, name, addr, addr)
+        if self.six:
+            for name in ("arch_force_active_mode", "arch_restore_sleep_mode"):
+                addr = self.sym[name] & ~1
+                uc.hook_add(UC_HOOK_CODE, self.sdk, name, addr, addr)
         uc.hook_add(UC_HOOK_MEM_WRITE, self.spi, None, 0x50003000, 0x5000305f)
         self.call("panel_pads")
         assert not self.pins[self.power] and not self.pins[self.rst]
@@ -85,7 +92,18 @@ class Board:
             width = 100 if width == 70 else 70
         response = bytearray([0xff] if self.dummy else [])
         response.extend(marker[:width])
-        response.extend([self.tail] * (101 - len(response)))
+        if self.tail == "registers":
+            # Six-pad 0x33 trace before the temperature/OTP load.
+            response.extend(bytes.fromhex("19 41 a8 32 30 0a"))
+            response.extend([0x21] * (101 - len(response)))
+            if self.fault == "changed_register":
+                response[71] ^= 1
+            elif self.fault == "changed_last":
+                response[-1] ^= 1
+            elif self.fault == "different_tail" and len(self.probes) == 2:
+                response[70:] = bytes(31)
+        else:
+            response.extend([self.tail] * (101 - len(response)))
         if self.fault == "floating":
             response[:] = bytes([floating]) * 101
         elif self.fault == "corrupt":
@@ -97,10 +115,19 @@ class Board:
     def sdk(self, uc, pc, size, name):
         a, b = uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)
         out = 0
-        if name == "memcmp":
+        if name == "arch_force_active_mode":
+            assert not self.awake and not self.pins[self.power]
+            self.awake = True
+            self.sleep_events.append("lock")
+        elif name == "arch_restore_sleep_mode":
+            assert self.awake and not self.pins[self.power]
+            self.awake = False
+            self.sleep_events.append("release")
+        elif name == "memcmp":
             n = uc.reg_read(UC_ARM_REG_R2)
             out = uc.mem_read(a, n) != uc.mem_read(b, n)
         elif name == "app_easy_timer":
+            assert self.awake == self.six
             assert self.timer is None and 0 < a <= 5
             if not self.refuse_timer:
                 self.timer, out = (a, b), 1
@@ -143,7 +170,7 @@ class Board:
                         else:
                             assert len(self.cs_bytes) == 1
                             self.words.append((self.cs_bytes[0], bytearray()))
-                            if self.cs_bytes[0] == 0x20 and self.words[-2][1] == b'\xc7':
+                            if self.cs_bytes[0] == 0x20 and self.words[-2][1] in (b'\xc7', b'\xf7'):
                                 delay = {"normal": 20, "stuck": 9999, "missing": 0}[self.mode]
                                 self.release = self.ticks + delay
         uc.reg_write(UC_ARM_REG_R0, int(out))
@@ -183,6 +210,7 @@ class Board:
     def draw(self, image, *, full=False, differential=False, probe=False,
              unchanged=False, failed=False):
         self.words.clear()
+        self.sleep_events.clear()
         self.probes.clear()
         self.probe_pulls.clear()
         self.uc.mem_write(self.sym["frame"], bytes(image))
@@ -191,6 +219,7 @@ class Board:
             assert not self.call("panel_draw", self.sym["frame"], True)
         start = self.ticks
         while self.timer:
+            assert self.awake == self.six
             assert self.call("panel_busy") and self.pins[self.power]
             ticks, fn = self.timer
             self.ticks += ticks
@@ -199,6 +228,8 @@ class Board:
             self.call("panel_pads")  # simulate peripheral restoration
             self.call(fn)
         assert not self.call("panel_busy") and not self.pins[self.power]
+        assert not self.awake
+        assert self.sleep_events == (["lock", "release"] if self.six and not unchanged else [])
         assert self.call("panel_ok") == (not failed)
         assert not self.reading
         ops = [op for op, _ in self.words]
@@ -217,7 +248,13 @@ class Board:
         assert commands[0x44] == bytes([0, 12])
         assert commands[0x45] == bytes([0, 0, 211, 0])
         assert ops.count(0x24) == 1 and commands[0x24] == image
-        assert [b for op, b in self.words if op == 0x22] == [b'\xb1', b'\xc7']
+        if self.six:
+            assert commands[0x2b] == bytes.fromhex("04 63")
+            assert commands[0x0c] == bytes.fromhex("8b 9c 96 0f")
+        else:
+            assert 0x2b not in commands and 0x0c not in commands
+        drive_mode = b'\xf7' if self.six and not differential else b'\xc7'
+        assert [b for op, b in self.words if op == 0x22] == [b'\xb1', drive_mode]
         load, drive = [i for i, op in enumerate(ops) if op == 0x22]
         assert ops[load+1] == ops[drive+1] == 0x20 and ops.count(0x20) == 2
         assert load < ops.index(0x24) < drive
@@ -249,7 +286,8 @@ class Board:
             expected[groups], expected[2*groups], expected[5*groups] = 0x80, 0x40, 10
             assert commands[0x32] == expected
         else:
-            assert commands[0x21] == b'\x40' and commands[0x3c] == b'\x01'
+            assert commands[0x21] == b'\x40'
+            assert commands[0x3c] == (b'\x05' if self.six else b'\x01')
             assert 0x26 not in ops and 0x32 not in ops[load:]
         if not failed:
             assert self.words[-1] == (0x10, b'\x01')
@@ -300,8 +338,10 @@ def exercise(path, **options):
         b.release, b.mode = 0, "normal"
         b.draw(image)
     b.refuse_timer = True
+    b.sleep_events.clear()
     assert not b.call("panel_draw", b.sym["frame"], True)
     assert not b.call("panel_busy") and not b.pins[b.power]
+    assert not b.awake and b.sleep_events == (["lock", "release"] if b.six else [])
 
 
 def check(path):
@@ -310,6 +350,13 @@ def check(path):
         exercise(path, width=70, dummy=True, tail=0xff)
         exercise(path, width=100)
         exercise(path, width=100, dummy=True)
+        if "HM213_PADS=6" in path.with_name("flags.rsp").read_text():
+            exercise(path, tail="registers")
+            for fault in ("changed_register", "changed_last", "different_tail"):
+                exercise(path, tail="registers", fault=fault)
+            exercise(path, tail="registers", dummy=True, fault="unexpected_dummy")
+        else:
+            exercise(path, tail="registers", fault="wrong_board")
         for fault in ("inconsistent", "floating", "corrupt", "mixed_tail"):
             exercise(path, fault=fault)
     print(path.parent.name, "panel simulation passed")
