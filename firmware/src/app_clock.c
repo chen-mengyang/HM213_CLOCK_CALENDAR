@@ -78,8 +78,9 @@ static void advance(uint32_t now) {
     uint32_t previous = clock_state.minutes;
     if (clock_update(&clock_state,now)) {
         unsigned minute = clock_state.date.minute;
+        // Clear ghosting when the tens digit changes, aligned to wall time.
         request_redraw(!clock_state.valid || clock_state.minutes - previous != 1 ||
-                       minute == 0 || minute == 30);
+                       minute % 10 == 0);
     }
 }
 

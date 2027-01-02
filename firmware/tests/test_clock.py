@@ -204,9 +204,9 @@ def test_service():
         call("advance",m*60*1600)
         new,full=paint()
         assert snapshot()[4:6]==bytes([12+m//60,m%60])
-        assert full==(m in (30,60)), m
+        assert full==(m in (10,20,30,40,50,60)), m
         if not full:
-            changed=set()
+            assert new != old, m
             for index,(a,b) in enumerate(zip(old,new)):
                 if a==b: continue
                 x=211-index//13
@@ -214,13 +214,19 @@ def test_service():
                     if (a^b) & (0x80>>bit):
                         y=(index%13)*8+bit
                         assert 21<=y<=82, (m,x,y)
-                        assert 119<=x<=160 or 166<=x<=207, (m,x,y)
-                        changed.add("ones" if x>=166 else "tens")
-            assert changed==({"ones","tens"} if m%10==0 else {"ones"}), m
+                        assert 166<=x<=207, (m,x,y)
         old=new
     call("advance",62*60*1600)
     assert paint()[1], "a missed minute must resynchronize the display"
-    print("12:00-13:00: 54 one-digit, 4 two-digit updates, full at :30 and :00")
+    # Synchronizing between boundaries must not restart a ten-minute countdown.
+    start[5:8]=bytes([19,38,47])
+    write(start)
+    assert paint()[1]
+    for seconds,minute,full in [(13,39,False),(73,40,True),(133,41,False)]:
+        call("advance",seconds*1600)
+        assert snapshot()[4:6]==bytes([19,minute])
+        assert paint()[1]==full, minute
+    print("12:00-13:00: 54 ones-only updates, full at :10, :20, :30, :40, :50 and :00")
 
 
 test_service()

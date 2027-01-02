@@ -319,8 +319,8 @@ def exercise(path, **options):
     assert b.call("panel_temperature") == -128
     b.temp = 0x1700
     if diff:
-        # The app requests a full paint on the half-hour. The driver must
-        # never force an earlier full refresh on an arbitrary frame count.
+        # Exercise a longer run than the app's nine partial updates.
+        # The driver must leave the scheduled full refresh to the app.
         for minute in range(1, 30):
             image[(4 + minute) * 13 + 4] ^= 0x80
             b.draw(image, differential=True)
